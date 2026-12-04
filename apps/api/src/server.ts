@@ -1,0 +1,190 @@
+import Fastify from 'fastify';
+import cors from '@fastify/cors';
+import helmet from '@fastify/helmet';
+import multipart from '@fastify/multipart';
+import rateLimit from '@fastify/rate-limit';
+import swagger from '@fastify/swagger';
+import swaggerUi from '@fastify/swagger-ui';
+import { allowedOrigins, env } from './env';
+import './types';
+import { HttpError } from './lib/http';
+import { sha256, verifyAccess } from './lib/auth';
+import { one, q, healthy } from './db';
+import { bootstrapSystem } from './bootstrap';
+import { ensureBucket } from './services/storage';
+import { attachSocket } from './realtime/socket';
+import { attachYjs } from './realtime/yjs';
+import { startWorkers, stopWorkers } from './workers';
+import { closeQueues } from './queues';
+import { pool } from './db';
+
+import authRoutes from './routes/auth';
+import hierarchyRoutes from './routes/hierarchy';
+import taskRoutes from './routes/tasks';
+import fieldRoutes from './routes/fields';
+import viewRoutes from './routes/views';
+import collabRoutes from './routes/collab';
+import chatRoutes from './routes/chat';
+import planningRoutes from './routes/planning';
+import aiRoutes from './routes/ai';
+import automationRoutes from './routes/automation';
+import fileRoutes from './routes/files';
+import apiRoutes from './routes/api';
+import adminRoutes from './routes/admin';
+
+const app = Fastify({
+  logger: {
+    level: env.LOG_LEVEL,
+    transport: env.NODE_ENV === 'development' ? { target: 'pino-pretty' } : undefined,
+  },
+  bodyLimit: 30 * 1024 * 1024,
+  trustProxy: true,
+});
+
+async function main() {
+  await app.register(cors, {
+    origin: (origin, cb) => {
+      if (!origin) return cb(null, true);
+      if (allowedOrigins.includes(origin) || !env.NODE_ENV.startsWith('prod')) return cb(null, true);
+      if (/^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(origin)) return cb(null, true);
+      if (/^https?:\/\/(\d{1,3}\.){3}\d{1,3}(:\d+)?$/.test(origin)) return cb(null, true);
+      cb(new Error('Origin not allowed'), false);
+    },
+    credentials: true,
+    exposedHeaders: ['x-ynk-request-id'],
+  });
+  await app.register(helmet, { crossOriginResourcePolicy: false, contentSecurityPolicy: false });
+  await app.register(rateLimit, {
+    max: env.RATE_LIMIT_PER_MINUTE,
+    timeWindow: '1 minute',
+    allowList: ['127.0.0.1'],
+    keyGenerator: (req) => (req.user ? req.user.sub : req.ip),
+  });
+  await app.register(multipart, {
+    limits: { fileSize: 1024 * 1024 * 1024, files: 10 },
+  });
+
+  await app.register(swagger, {
+    openapi: {
+      info: {
+        title: 'YNK API',
+        description: 'Self-hosted work OS: tasks, docs, chat, automations and local AI.',
+        version: '1.0.0',
+      },
+      servers: [{ url: '/api' }],
+      components: {
+        securitySchemes: {
+          bearer: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' },
+        },
+      },
+      security: [{ bearer: [] }],
+    },
+  });
+  await app.register(swaggerUi, { routePrefix: '/api/docs', uiConfig: { docExpansion: 'list' } });
+
+  // ── Auth guard: JWT access token or YNK API key ──────────────────────────
+  app.decorate('authenticate', async (req: any) => {
+    const header = req.headers.authorization as string | undefined;
+    const token = header?.startsWith('Bearer ') ? header.slice(7) : (req.query?.token as string | undefined);
+    if (!token) throw Object.assign(new HttpError(401, 'Authentication required', 'unauthorized'), { statusCode: 401 });
+
+    if (token.startsWith('ynk_')) {
+      const key = await one<any>(
+        `SELECT k.*, u.id AS user_id FROM api_keys k JOIN users u ON u.id=k.user_id
+         WHERE k.prefix=$1 AND k.key_hash=$2 AND k.revoked_at IS NULL
+           AND (k.expires_at IS NULL OR k.expires_at > now())`,
+        [token.slice(0, 12), sha256(token)],
+      );
+      if (!key) throw Object.assign(new HttpError(401, 'Invalid API key', 'unauthorized'), { statusCode: 401 });
+      req.user = { sub: key.user_id, email: '', name: 'API key', admin: false, sid: key.id };
+      await q('UPDATE api_keys SET last_used_at=now() WHERE id=$1', [key.id]).catch(() => undefined);
+      return;
+    }
+    req.user = verifyAccess(token);
+  });
+
+  app.setErrorHandler((error: any, req, reply) => {
+    const status = error.statusCode ?? (error.name === 'ZodError' ? 400 : 500);
+    if (status >= 500) req.log.error({ err: error }, 'request failed');
+    if (status === 429) {
+      return reply.code(429).send({ error: 'rate_limited', message: 'Too many requests. Slow down.' });
+    }
+    return reply.code(status).send({
+      error: error.code ?? (status < 500 ? 'request_error' : 'internal_error'),
+      message: status >= 500 && env.NODE_ENV === 'production' ? 'Internal server error' : error.message,
+      details: error.details,
+    });
+  });
+
+  app.get('/api/health', async () => {
+    const db = await healthy();
+    return {
+      ok: db,
+      name: 'YNK',
+      version: '1.0.0',
+      database: db ? 'up' : 'down',
+      uptime: Math.round(process.uptime()),
+      time: new Date().toISOString(),
+    };
+  });
+
+  app.get('/api/version', async () => ({
+    name: 'YNK',
+    version: '1.0.0',
+    api: 'rest+graphql+websocket',
+    ai: { provider: 'ollama', url: env.OLLAMA_URL, model: env.OLLAMA_CHAT_MODEL },
+  }));
+
+  app.get('/api/config/public', async () => ({
+    appName: env.APP_NAME,
+    turn: { url: env.TURN_URL, username: env.TURN_USERNAME },
+    features: {
+      ai: true, docs: true, chat: true, automations: true, video: true,
+      whiteboards: true, forms: true, goals: true, timeTracking: true,
+    },
+  }));
+
+  await app.register(authRoutes, { prefix: '/api' });
+  await app.register(hierarchyRoutes, { prefix: '/api' });
+  await app.register(taskRoutes, { prefix: '/api' });
+  await app.register(fieldRoutes, { prefix: '/api' });
+  await app.register(viewRoutes, { prefix: '/api' });
+  await app.register(collabRoutes, { prefix: '/api' });
+  await app.register(chatRoutes, { prefix: '/api' });
+  await app.register(planningRoutes, { prefix: '/api' });
+  await app.register(aiRoutes, { prefix: '/api' });
+  await app.register(automationRoutes, { prefix: '/api' });
+  await app.register(fileRoutes, { prefix: '/api' });
+  await app.register(apiRoutes, { prefix: '/api' });
+  await app.register(adminRoutes, { prefix: '/api' });
+
+  await app.listen({ port: env.PORT, host: '0.0.0.0' });
+  attachSocket(app.server);
+  attachYjs(app.server);
+
+  try {
+    await ensureBucket();
+    await bootstrapSystem();
+    startWorkers();
+  } catch (err) {
+    console.warn('[bootstrap] deferred:', (err as Error).message);
+  }
+
+  console.log(`\n  YNK API ready → http://localhost:${env.PORT}/api\n  Docs         → http://localhost:${env.PORT}/api/docs\n`);
+
+  const shutdown = async (signal: string) => {
+    console.log(`\n[shutdown] ${signal}`);
+    await stopWorkers().catch(() => undefined);
+    await closeQueues().catch(() => undefined);
+    await app.close().catch(() => undefined);
+    await pool.end().catch(() => undefined);
+    process.exit(0);
+  };
+  process.on('SIGINT', () => void shutdown('SIGINT'));
+  process.on('SIGTERM', () => void shutdown('SIGTERM'));
+}
+
+main().catch((err) => {
+  console.error('Fatal startup error', err);
+  process.exit(1);
+});

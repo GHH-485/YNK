@@ -1,0 +1,255 @@
+# YNK — single-machine, self-hosted stack.
+#   docker compose up -d --build        (core)
+#   docker compose --profile gpu up -d  (Ollama with NVIDIA GPU)
+# App: http://localhost:8080   (or https://<your-tunnel-host>)
+name: ynk
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  ynk-db:
+    image: pgvector/pgvector:pg16
+    container_name: ynk-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-ynk}
+      POSTGRES_USER: ${POSTGRES_USER:-ynk}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_INITDB_ARGS: "--data-checksums"
+    command:
+      - postgres
+      - -c
+      - shared_preload_libraries=pg_stat_statements
+      - -c
+      - max_connections=200
+      - -c
+      - shared_buffers=512MB
+      - -c
+      - work_mem=32MB
+    volumes:
+      - ./data/postgres:/var/lib/postgresql/data
+      - ./infra/postgres/init:/docker-entrypoint-initdb.d:ro
+    ports:
+      - "${POSTGRES_HOST_PORT:-55432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-ynk} -d ${POSTGRES_DB:-ynk}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    logging: *logging
+
+  ynk-redis:
+    image: redis:7-alpine
+    container_name: ynk-redis
+    restart: unless-stopped
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --requirepass
+      - ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}
+      - --maxmemory
+      - 512mb
+      - --maxmemory-policy
+      - allkeys-lru
+    volumes:
+      - ./data/redis:/data
+    ports:
+      - "${REDIS_HOST_PORT:-56379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD}", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    logging: *logging
+
+  ynk-minio:
+    image: minio/minio:latest
+    container_name: ynk-minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY:-ynk-local-admin}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:?set S3_SECRET_KEY in .env}
+      MINIO_BROWSER_REDIRECT_URL: ${APP_ORIGIN:-http://localhost:8080}/storage-console
+    volumes:
+      - ./data/minio:/data
+    ports:
+      - "${MINIO_HOST_PORT:-59000}:9000"
+      - "${MINIO_CONSOLE_HOST_PORT:-59001}:9001"
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    logging: *logging
+
+  # Creates the bucket, enables versioning and a 30-day lifecycle for temp uploads.
+  ynk-minio-init:
+    image: minio/mc:latest
+    container_name: ynk-minio-init
+    depends_on:
+      ynk-minio:
+        condition: service_healthy
+    entrypoint: >
+      /bin/sh -c "
+      mc alias set local http://ynk-minio:9000 ${S3_ACCESS_KEY} ${S3_SECRET_KEY} &&
+      mc mb --ignore-existing local/${S3_BUCKET:-ynk-files} &&
+      mc version enable local/${S3_BUCKET:-ynk-files} &&
+      mc anonymous set none local/${S3_BUCKET:-ynk-files} &&
+      echo 'MinIO bucket ready';
+      "
+    restart: "no"
+
+  # Local Faster-Whisper transcription (meetings, voice notes, clips).
+  ynk-whisper:
+    build:
+      context: ./services/whisper
+    container_name: ynk-whisper
+    restart: unless-stopped
+    environment:
+      WHISPER_MODEL: ${WHISPER_MODEL:-small}
+      WHISPER_DEVICE: ${WHISPER_DEVICE:-cpu}
+      WHISPER_COMPUTE_TYPE: ${WHISPER_COMPUTE_TYPE:-int8}
+      MODEL_DIR: /models
+    volumes:
+      - ./data/whisper-models:/models
+    ports:
+      - "${WHISPER_HOST_PORT:-58000}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+    logging: *logging
+
+  # Local LLMs + embeddings. Requires Ollama models pulled once:
+  #   docker exec -it ynk-ollama ollama pull llama3.1:8b
+  #   docker exec -it ynk-ollama ollama pull nomic-embed-text
+  ynk-ollama:
+    image: ollama/ollama:latest
+    container_name: ynk-ollama
+    restart: unless-stopped
+    volumes:
+      - ./data/ollama:/root/.ollama
+    ports:
+      - "${OLLAMA_HOST_PORT:-51434}:11434"
+    environment:
+      OLLAMA_KEEP_ALIVE: 30m
+      OLLAMA_MAX_LOADED_MODELS: 2
+    logging: *logging
+
+  # GPU-accelerated Ollama. Enable with: COMPOSE_PROFILES=gpu
+  ynk-ollama-gpu:
+    image: ollama/ollama:latest
+    container_name: ynk-ollama-gpu
+    profiles: ["gpu"]
+    restart: unless-stopped
+    volumes:
+      - ./data/ollama:/root/.ollama
+    ports:
+      - "${OLLAMA_HOST_PORT:-51434}:11434"
+    environment:
+      OLLAMA_KEEP_ALIVE: 30m
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    logging: *logging
+
+  ynk-api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    container_name: ynk-api
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      NODE_ENV: production
+      PORT: 4000
+      DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@ynk-db:5432/${POSTGRES_DB}
+      REDIS_URL: redis://:${REDIS_PASSWORD}@ynk-redis:6379
+      S3_ENDPOINT: http://ynk-minio:9000
+      OLLAMA_URL: ${OLLAMA_URL:-http://ynk-ollama:11434}
+      WHISPER_URL: http://ynk-whisper:8000
+      BACKUP_DIR: /backups
+    volumes:
+      - ./data/backups:/backups
+    depends_on:
+      ynk-db:
+        condition: service_healthy
+      ynk-redis:
+        condition: service_healthy
+      ynk-minio:
+        condition: service_healthy
+    ports:
+      - "${API_HOST_PORT:-54000}:4000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
+    logging: *logging
+
+  ynk-web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    container_name: ynk-web
+    restart: unless-stopped
+    ports:
+      - "${WEB_HOST_PORT:-3000}:80"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    logging: *logging
+
+  ynk-caddy:
+    image: caddy:2-alpine
+    container_name: ynk-caddy
+    restart: unless-stopped
+    ports:
+      - "${HTTP_PORT:-8080}:80"
+      - "${HTTPS_PORT:-8443}:443"
+      - "${HTTPS_PORT:-8443}:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./data/caddy/data:/data
+      - ./data/caddy/config:/config
+    environment:
+      APP_ORIGIN: ${APP_ORIGIN:-http://localhost:8080}
+    depends_on:
+      - ynk-web
+      - ynk-api
+    logging: *logging
+
+  # Local TURN server so SyncUps calls work across LAN / Tailscale / WAN.
+  ynk-coturn:
+    image: coturn/coturn:4.6-alpine
+    container_name: ynk-coturn
+    restart: unless-stopped
+    network_mode: host
+    command:
+      - -n
+      - --realm=ynk.local
+      - --user=${TURN_USERNAME:-ynk}:${TURN_PASSWORD:?set TURN_PASSWORD in .env}
+      - --lt-cred-mech
+      - --fingerprint
+      - --no-cli
+      - --min-port=49160
+      - --max-port=49200
+      - --listening-port=${TURN_HOST_PORT:-53478}
+      - --external-ip=$$(detect-external-ip)
+    logging: *logging

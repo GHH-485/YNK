@@ -1,0 +1,23 @@
+node_modules/
+dist/
+build/
+.next/
+coverage/
+*.tsbuildinfo
+
+.env
+.env.local
+.env.*.local
+!.env.example
+
+data/
+backups/
+*.log
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# local whisper models / recordings
+models/
+recordings/

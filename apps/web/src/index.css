@@ -1,0 +1,205 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root,
+[data-theme='dark'] {
+  --bg: 10 10 17;
+  --surface: 18 18 28;
+  --elevated: 25 25 38;
+  --line: 38 38 56;
+  --ink: 244 244 252;
+  --muted: 158 158 182;
+  --faint: 106 106 132;
+  --brand: 129 140 248;
+  --brand-soft: 39 38 74;
+  --brand-ink: 12 12 22;
+  --board: 14 14 23;
+  color-scheme: dark;
+}
+
+[data-theme='light'] {
+  --bg: 249 249 252;
+  --surface: 255 255 255;
+  --elevated: 255 255 255;
+  --line: 227 227 236;
+  --ink: 20 20 32;
+  --muted: 100 100 122;
+  --faint: 140 140 162;
+  --brand: 79 70 229;
+  --brand-soft: 238 238 255;
+  --brand-ink: 255 255 255;
+  --board: 243 243 249;
+  color-scheme: light;
+}
+
+* {
+  border-color: rgb(var(--line));
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  @apply bg-bg text-ink antialiased;
+  font-feature-settings: 'cv02', 'cv03', 'cv04', 'ss01';
+  overflow: hidden;
+}
+
+::selection {
+  background: rgb(var(--brand) / 0.32);
+}
+
+/* Scrollbars */
+.scroll-thin {
+  scrollbar-width: thin;
+  scrollbar-color: rgb(var(--line)) transparent;
+}
+.scroll-thin::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+}
+.scroll-thin::-webkit-scrollbar-thumb {
+  background: rgb(var(--line));
+  border-radius: 8px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+.scroll-thin::-webkit-scrollbar-thumb:hover {
+  background: rgb(var(--faint));
+  background-clip: content-box;
+}
+.scroll-thin::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+@layer components {
+  .btn {
+    @apply inline-flex h-8 items-center justify-center gap-1.5 rounded-lg px-2.5 text-[13px] font-medium
+      text-ink transition-colors duration-100 select-none disabled:pointer-events-none disabled:opacity-40;
+  }
+  .btn:hover {
+    @apply bg-elevated;
+  }
+  .btn-primary {
+    @apply bg-brand text-brand-ink hover:brightness-110;
+  }
+  .btn-primary:hover {
+    @apply bg-brand;
+  }
+  .btn-outline {
+    @apply border border-line bg-transparent hover:bg-elevated;
+  }
+  .btn-ghost {
+    @apply text-muted hover:bg-elevated hover:text-ink;
+  }
+  .btn-danger {
+    @apply bg-danger/10 text-danger hover:bg-danger/20;
+  }
+  .icon-btn {
+    @apply inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted
+      transition-colors hover:bg-elevated hover:text-ink;
+  }
+  .input {
+    @apply h-8 w-full rounded-lg border border-line bg-surface px-2.5 text-[13px] text-ink
+      placeholder:text-faint focus:border-brand/60 focus:outline-none focus:ring-2 focus:ring-brand/15;
+  }
+  .textarea {
+    @apply w-full resize-none rounded-lg border border-line bg-surface p-2.5 text-[13px] text-ink
+      placeholder:text-faint focus:border-brand/60 focus:outline-none focus:ring-2 focus:ring-brand/15;
+  }
+  .card {
+    @apply rounded-xl border border-line bg-surface;
+  }
+  .chip {
+    @apply inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-2xs font-medium;
+  }
+  .kbd {
+    @apply inline-flex h-5 min-w-5 items-center justify-center rounded border border-line bg-elevated
+      px-1 font-mono text-2xs text-muted;
+  }
+  .menu {
+    @apply z-50 min-w-[190px] overflow-hidden rounded-xl border border-line bg-surface p-1 shadow-pop;
+  }
+  .menu-item {
+    @apply flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px]
+      text-ink transition-colors hover:bg-elevated;
+  }
+  .label {
+    @apply text-2xs font-semibold uppercase tracking-wider text-faint;
+  }
+  .divider {
+    @apply h-px w-full bg-line;
+  }
+  .glass {
+    @apply border border-line/80 bg-surface/85 backdrop-blur-xl;
+  }
+}
+
+/* ProseMirror editor */
+.ynk-editor .ProseMirror {
+  @apply min-h-[320px] outline-none;
+}
+.ynk-editor .ProseMirror p {
+  @apply my-2 leading-7 text-ink;
+}
+.ynk-editor .ProseMirror h1 {
+  @apply mb-3 mt-6 text-2xl font-bold;
+}
+.ynk-editor .ProseMirror h2 {
+  @apply mb-2 mt-5 text-xl font-semibold;
+}
+.ynk-editor .ProseMirror h3 {
+  @apply mb-2 mt-4 text-base font-semibold;
+}
+.ynk-editor .ProseMirror ul {
+  @apply my-2 list-disc pl-5;
+}
+.ynk-editor .ProseMirror ol {
+  @apply my-2 list-decimal pl-5;
+}
+.ynk-editor .ProseMirror blockquote {
+  @apply my-3 border-l-2 border-brand/60 pl-3 text-muted;
+}
+.ynk-editor .ProseMirror pre {
+  @apply my-3 overflow-x-auto rounded-lg border border-line bg-bg p-3 font-mono text-xs;
+}
+.ynk-editor .ProseMirror code {
+  @apply rounded bg-elevated px-1 py-0.5 font-mono text-[0.85em];
+}
+.ynk-editor .ProseMirror a {
+  @apply text-brand underline decoration-brand/40 underline-offset-2;
+}
+.ynk-editor .ProseMirror hr {
+  @apply my-5 border-line;
+}
+.ynk-editor .ProseMirror p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  @apply pointer-events-none float-left h-0 text-faint;
+}
+.collab-cursor {
+  border-left: 2px solid rgb(var(--brand));
+  margin-left: -1px;
+}
+
+.leaflet-container {
+  background: rgb(var(--board)) !important;
+  font-family: inherit;
+}
+.leaflet-control-attribution {
+  background: rgb(var(--surface) / 0.8) !important;
+  color: rgb(var(--faint)) !important;
+  font-size: 9px !important;
+}
+.leaflet-bar a {
+  background: rgb(var(--surface)) !important;
+  color: rgb(var(--ink)) !important;
+  border-color: rgb(var(--line)) !important;
+}
+
+input[type='range'] {
+  accent-color: rgb(var(--brand));
+}

@@ -1,0 +1,74 @@
+# YNK single entry point.
+#  /            -> ynk-web (static SPA)
+#  /api/*       -> ynk-api (REST + GraphQL)
+#  /ws/*        -> ynk-api (Socket.io + Yjs sync upgrade)
+#  /storage/*   -> ynk-minio (attachments, clips, recordings)
+#
+# Works on plain HTTP for localhost/LAN/Tailscale, and automatically upgrades
+# to HTTPS when you point a real domain at this machine (Caddy provisions a
+# locally-trusted / Let's Encrypt certificate). For LAN-only HTTPS use the
+# `tls internal` variant documented in README.
+
+{
+	admin off
+	email {$YNK_ACME_EMAIL:admin@localhost}
+	servers {
+		protocols h1 h2
+	}
+}
+
+# ── Localhost / LAN / Tailscale ──────────────────────────────────────────────
+:80 {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=0"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "SAMEORIGIN"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	handle /api/* {
+		reverse_proxy ynk-api:4000 {
+			health_uri /api/health
+			health_interval 15s
+			flush_interval -1
+		}
+	}
+
+	handle /ws/* {
+		reverse_proxy ynk-api:4000 {
+			flush_interval -1
+		}
+	}
+
+	handle /storage/* {
+		uri strip_prefix /storage
+		reverse_proxy ynk-minio:9000 {
+			flush_interval -1
+		}
+	}
+
+	handle {
+		reverse_proxy ynk-web:80
+	}
+
+	log {
+		output file /data/access.log {
+			roll_size 20mb
+			roll_keep 5
+		}
+		format console
+	}
+}
+
+# ── Public domain over Cloudflare Tunnel / port-forward ──────────────────────
+# Uncomment and replace with your hostname to get automatic HTTPS.
+# ynk.example.com {
+# 	encode zstd gzip
+# 	handle /api/* { reverse_proxy ynk-api:4000 { flush_interval -1 } }
+# 	handle /ws/*  { reverse_proxy ynk-api:4000 { flush_interval -1 } }
+# 	handle /storage/* { uri strip_prefix /storage; reverse_proxy ynk-minio:9000 }
+# 	handle { reverse_proxy ynk-web:80 }
+# }

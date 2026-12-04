@@ -1,0 +1,200 @@
+import { one, q } from '../db';
+import { forbidden, notFound, unauthorized } from './http';
+
+export type Access = 'view' | 'comment' | 'edit' | 'full';
+export type WorkspaceRole = 'owner' | 'admin' | 'member' | 'guest';
+
+const RANK: Record<Access, number> = { view: 1, comment: 2, edit: 3, full: 4 };
+const ROLE_ACCESS: Record<WorkspaceRole, Access> = {
+  owner: 'full',
+  admin: 'full',
+  member: 'edit',
+  guest: 'view',
+};
+
+export const atLeast = (have: Access, need: Access) => RANK[have] >= RANK[need];
+
+export interface ScopeRef {
+  workspaceId: string;
+  spaceId?: string | null;
+  folderId?: string | null;
+  listId?: string | null;
+  listPrivacy?: string | null;
+  spacePrivacy?: string | null;
+}
+
+export interface AccessResult {
+  role: WorkspaceRole;
+  access: Access;
+  viaCustomRole: boolean;
+  isSpaceMember: boolean;
+}
+
+/** Resolve a user's effective access at a workspace scope. Throws if not a member. */
+export async function resolveWorkspaceAccess(
+  userId: string,
+  workspaceId: string,
+): Promise<AccessResult> {
+  const row = await one<any>(
+    `SELECT m.role, m.custom_role_id, r.permissions AS custom_permissions
+     FROM workspace_members m
+     LEFT JOIN custom_roles r ON r.id = m.custom_role_id
+     WHERE m.workspace_id = $1 AND m.user_id = $2 AND m.status = 'active'`,
+    [workspaceId, userId],
+  );
+  if (!row) throw forbidden('You are not a member of this workspace');
+
+  let access = ROLE_ACCESS[row.role as WorkspaceRole];
+  let viaCustomRole = false;
+  const perms = row.custom_permissions as { workspace?: string[] } | null;
+  if (perms?.workspace?.includes('full')) {
+    access = 'full';
+    viaCustomRole = true;
+  }
+  return { role: row.role, access, viaCustomRole, isSpaceMember: false };
+}
+
+export async function requireWorkspaceAccess(
+  userId: string,
+  workspaceId: string,
+  need: Access = 'view',
+): Promise<AccessResult> {
+  const result = await resolveWorkspaceAccess(userId, workspaceId);
+  if (!atLeast(result.access, need)) throw forbidden(`Requires ${need} access to this workspace`);
+  return result;
+}
+
+/** Resolve access for a space, list, folder or task scope with inheritance. */
+export async function resolveScopeAccess(
+  userId: string,
+  scope: ScopeRef,
+): Promise<AccessResult> {
+  const base = await resolveWorkspaceAccess(userId, scope.workspaceId);
+
+  // Workspace admins/owners bypass space privacy.
+  if (base.role === 'owner' || base.role === 'admin') {
+    return { ...base, access: 'full' };
+  }
+
+  let spaceId = scope.spaceId ?? null;
+  if (!spaceId && scope.listId) {
+    const row = await one<{ space_id: string }>('SELECT space_id FROM lists WHERE id=$1', [scope.listId]);
+    spaceId = row?.space_id ?? null;
+  }
+  if (!spaceId && scope.folderId) {
+    const row = await one<{ space_id: string }>('SELECT space_id FROM folders WHERE id=$1', [scope.folderId]);
+    spaceId = row?.space_id ?? null;
+  }
+
+  if (!spaceId) return base;
+
+  const space = await one<{ privacy: string }>('SELECT privacy FROM spaces WHERE id=$1', [spaceId]);
+  if (!space) throw notFound('Space not found');
+
+  const member = await one<{ perm: Access }>(
+    'SELECT perm FROM space_members WHERE space_id=$1 AND user_id=$2',
+    [spaceId, userId],
+  );
+
+  if (!member && (space.privacy === 'private' || base.role === 'guest')) {
+    throw forbidden('This space is private');
+  }
+
+  // Space membership can only grant, never revoke, workspace-level access.
+  const access =
+    member && RANK[member.perm] > RANK[base.access] ? member.perm : base.access;
+
+  return { ...base, access, isSpaceMember: Boolean(member) };
+}
+
+export async function requireScopeAccess(
+  userId: string,
+  scope: ScopeRef,
+  need: Access,
+): Promise<AccessResult> {
+  const result = await resolveScopeAccess(userId, scope);
+  if (!atLeast(result.access, need)) throw forbidden(`Requires ${need} access`);
+  return result;
+}
+
+/** Task-scoped access: resolves the task's space, privacy and list placement. */
+export async function requireTaskAccess(userId: string, taskId: number, need: Access) {
+  const task = await one<any>(
+    `SELECT t.*, l.space_id, l.privacy AS list_privacy, l.folder_id, s.privacy AS space_privacy
+     FROM tasks t
+     JOIN lists l ON l.id = t.primary_list_id
+     JOIN spaces s ON s.id = l.space_id
+     WHERE t.id = $1 AND t.deleted_at IS NULL`,
+    [taskId],
+  );
+  if (!task) throw notFound('Task not found');
+  const access = await requireScopeAccess(
+    userId,
+    {
+      workspaceId: task.workspace_id,
+      spaceId: task.space_id,
+      folderId: task.folder_id,
+      listId: task.primary_list_id,
+      listPrivacy: task.list_privacy,
+      spacePrivacy: task.space_privacy,
+    },
+    need,
+  );
+  return { task, access };
+}
+
+/** Document-scoped access inherits from the doc's space. */
+export async function requireDocAccess(userId: string, docId: string, need: Access) {
+  const doc = await one<any>(
+    `SELECT d.*, s.privacy AS space_privacy FROM docs d
+     LEFT JOIN spaces s ON s.id = d.space_id
+     WHERE d.id = $1 AND d.deleted_at IS NULL`,
+    [docId],
+  );
+  if (!doc) throw notFound('Document not found');
+  const access = await requireScopeAccess(
+    userId,
+    { workspaceId: doc.workspace_id, spaceId: doc.space_id, spacePrivacy: doc.space_privacy },
+    need,
+  );
+  return { doc, access };
+}
+
+/** All space ids a user can see within a workspace (used by search / everything view). */
+export async function visibleSpaceIds(userId: string, workspaceId: string): Promise<string[]> {
+  const rows = await q<{ id: string }>(
+    `SELECT s.id FROM spaces s
+     WHERE s.workspace_id=$1 AND s.deleted_at IS NULL
+       AND (s.privacy='public'
+            OR EXISTS (SELECT 1 FROM space_members sm WHERE sm.space_id=s.id AND sm.user_id=$2)
+            OR EXISTS (SELECT 1 FROM workspace_members wm
+                       WHERE wm.workspace_id=$1 AND wm.user_id=$2 AND wm.role IN ('owner','admin')))`,
+    [workspaceId, userId],
+  );
+  return rows.map((r) => r.id);
+}
+
+export async function currentWorkspace(
+  userId: string,
+  requested?: string,
+): Promise<{ id: string; name: string; slug: string; role: WorkspaceRole }> {
+  if (requested) {
+    const ws = await one<any>(
+      `SELECT w.id, w.name, w.slug, m.role FROM workspaces w
+       JOIN workspace_members m ON m.workspace_id = w.id
+       WHERE (w.id::text = $1 OR w.slug = $1) AND m.user_id = $2 AND w.deleted_at IS NULL`,
+      [requested, userId],
+    );
+    if (!ws) throw notFound('Workspace not found');
+    return ws;
+  }
+  const ws = await one<any>(
+    `SELECT w.id, w.name, w.slug, m.role FROM workspaces w
+     JOIN workspace_members m ON m.workspace_id = w.id
+     WHERE m.user_id = $1 AND w.deleted_at IS NULL
+     ORDER BY (m.role='owner') DESC, w.created_at ASC LIMIT 1`,
+    [userId],
+  );
+  if (!ws) throw unauthorized('No workspace available');
+  return ws;
+}
