@@ -1289,7 +1289,7 @@ const demoApi: YnkApi = {
     create: async (input) => {
       const automation: Automation = {
         id: uid(), name: input.name ?? 'New automation', enabled: true,
-        trigger: input.trigger ?? { event: 'task.created' },
+        trigger: input.trigger ?? { event: 'task_created' },
         actions: input.actions ?? [{ type: 'notify' }],
         conditions: input.conditions ?? [],
         created_at: new Date().toISOString(),

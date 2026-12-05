@@ -22,7 +22,7 @@ echo "→ Waiting for the API to become healthy…"
 for i in $(seq 1 60); do
   if curl -fsS http://localhost:${HTTP_PORT:-8080}/api/health >/dev/null 2>&1; then
     echo "✓ YNK is up: http://localhost:${HTTP_PORT:-8080}"
-    echo "  API docs:  http://localhost:${HTTP_PORT:-8080}/api/docs"
+    echo "  API docs:  http://localhost:${HTTP_PORT:-8080}/api/swagger"
     echo "  MinIO:     http://localhost:${MINIO_CONSOLE_HOST_PORT:-59001}"
     echo "  Login:     ${YNK_BOOTSTRAP_EMAIL:-owner@ynk.local} (see .env)"
     exit 0

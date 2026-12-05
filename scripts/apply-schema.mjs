@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-# Applies the YNK schema to a fresh or existing database.
-# Usage: DATABASE_URL=postgres://... node scripts/apply-schema.mjs
+// Applies the YNK schema to a fresh or existing database.
+// Usage: DATABASE_URL=postgres://... node scripts/apply-schema.mjs
 import { readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { Client } from 'pg';

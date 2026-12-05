@@ -44,7 +44,7 @@ export default async function taskRoutes(app: FastifyInstance) {
     const body = parse(
       z.object({
         workspaceId: z.string().uuid(), listId: z.string().uuid(),
-        parentTaskId: z.number().nullable().optional(),
+        parentTaskId: z.coerce.number().nullable().optional(),
         title: z.string().min(1).optional(),
         fields: z.record(z.any()).optional(),
         assignees: z.array(z.string().uuid()).optional(),
@@ -115,7 +115,7 @@ export default async function taskRoutes(app: FastifyInstance) {
         timeEstimate: z.number().nullable().optional(),
         sprintPoints: z.number().nullable().optional(),
         sprintId: z.string().uuid().nullable().optional(),
-        parentTaskId: z.number().nullable().optional(),
+        parentTaskId: z.coerce.number().nullable().optional(),
         listId: z.string().uuid().optional(),
         coverImage: z.string().nullable().optional(),
         location: z.record(z.any()).nullable().optional(),
@@ -241,7 +241,7 @@ export default async function taskRoutes(app: FastifyInstance) {
     const { task } = await requireTaskAccess(req.user.sub, id, 'edit');
     const body = parse(
       z.object({
-        relatedTaskId: z.number(),
+        relatedTaskId: z.coerce.number(),
         type: z.enum(['blocking', 'waiting_on', 'linked']),
         lagDays: z.number().optional(),
       }),
@@ -346,7 +346,7 @@ export default async function taskRoutes(app: FastifyInstance) {
   app.post('/tasks/bulk', { preHandler: [app.authenticate] }, async (req) => {
     const body = parse(
       z.object({
-        ids: z.array(z.number()).min(1),
+        ids: z.array(z.coerce.number()).min(1),
         action: z.enum(['update', 'move', 'delete', 'add_to_list', 'duplicate']),
         patch: z.record(z.any()).optional(),
         listId: z.string().uuid().optional(),

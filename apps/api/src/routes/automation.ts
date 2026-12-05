@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { one, q } from '../db';
 import { badRequest, notFound, parse, uuidParam } from '../lib/http';
 import { requireWorkspaceAccess } from '../lib/permissions';
-import { runAutomation } from '../lib/automation';
+import { canonicalEvent, runAutomation } from '../lib/automation';
 import { sha256 } from '../lib/auth';
 
 export default async function automationRoutes(app: FastifyInstance) {
@@ -37,7 +37,7 @@ export default async function automationRoutes(app: FastifyInstance) {
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
       [
         body.workspaceId, body.scopeType ?? 'space', body.scopeId ?? null, body.name,
-        JSON.stringify(body.trigger), JSON.stringify(body.conditions ?? []),
+        JSON.stringify({ ...body.trigger, event: canonicalEvent(body.trigger.event) }), JSON.stringify(body.conditions ?? []),
         JSON.stringify(body.actions), req.user.sub,
       ],
     );
@@ -58,7 +58,12 @@ export default async function automationRoutes(app: FastifyInstance) {
     );
     if (body.name) await q('UPDATE automations SET name=$1 WHERE id=$2', [body.name, id]);
     if (body.enabled !== undefined) await q('UPDATE automations SET enabled=$1 WHERE id=$2', [body.enabled, id]);
-    if (body.trigger) await q('UPDATE automations SET trigger=$1::jsonb WHERE id=$2', [JSON.stringify(body.trigger), id]);
+    if (body.trigger) {
+      const trigger = typeof body.trigger.event === 'string'
+        ? { ...body.trigger, event: canonicalEvent(body.trigger.event) }
+        : body.trigger;
+      await q('UPDATE automations SET trigger=$1::jsonb WHERE id=$2', [JSON.stringify(trigger), id]);
+    }
     if (body.conditions) await q('UPDATE automations SET conditions=$1::jsonb WHERE id=$2', [JSON.stringify(body.conditions), id]);
     if (body.actions) await q('UPDATE automations SET actions=$1::jsonb WHERE id=$2', [JSON.stringify(body.actions), id]);
     return one('SELECT * FROM automations WHERE id=$1', [id]);
@@ -83,7 +88,7 @@ export default async function automationRoutes(app: FastifyInstance) {
     const automation = await one<any>('SELECT * FROM automations WHERE id=$1', [id]);
     if (!automation) throw notFound();
     await requireWorkspaceAccess(req.user.sub, automation.workspace_id, 'edit');
-    const body = parse(z.object({ taskId: z.number() }), req.body);
+    const body = parse(z.object({ taskId: z.coerce.number() }), req.body);
     const task = await one<any>(
       `SELECT t.*, s.name AS status_name, s.bucket AS status_bucket,
               (SELECT coalesce(json_agg(json_build_object('userId', a.user_id)), '[]'::json)

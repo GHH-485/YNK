@@ -101,7 +101,7 @@ export default async function chatRoutes(app: FastifyInstance) {
       z.object({
         text: z.string().min(1),
         parentMessageId: z.string().uuid().nullable().optional(),
-        taskId: z.number().nullable().optional(),
+        taskId: z.coerce.number().nullable().optional(),
         kind: z.enum(['message', 'post', 'system']).optional(),
       }),
       req.body,

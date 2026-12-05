@@ -354,7 +354,7 @@ export function SettingsPage() {
               <Header title="Automations" description="Trigger → condition → action rules executed by the worker queue." action={<Button size="sm" variant="primary" onClick={async () => {
                 const name = window.prompt('Automation name');
                 if (!name) return;
-                const event = window.prompt('Trigger event (task.created, task.status.changed, task.priority.changed, schedule.daily)', 'task.created') ?? 'task.created';
+                const event = window.prompt('Trigger event (task_created, status_changed, priority_changed, assignee_added, assignee_removed, custom_field_changed)', 'task_created') ?? 'task_created';
                 try {
                   await api.automations.create({
                     name,

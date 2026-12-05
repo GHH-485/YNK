@@ -80,7 +80,7 @@ async function main() {
       security: [{ bearer: [] }],
     },
   });
-  await app.register(swaggerUi, { routePrefix: '/api/docs', uiConfig: { docExpansion: 'list' } });
+  await app.register(swaggerUi, { routePrefix: '/api/swagger', uiConfig: { docExpansion: 'list' } });
 
   // ── Auth guard: JWT access token or YNK API key ──────────────────────────
   app.decorate('authenticate', async (req: any) => {
@@ -162,15 +162,25 @@ async function main() {
   attachSocket(app.server);
   attachYjs(app.server);
 
+  // Each startup step is isolated so one failure (e.g. MinIO not ready yet)
+  // cannot stop the others, in particular the background workers.
   try {
     await ensureBucket();
+  } catch (err) {
+    console.warn('[storage] bucket setup deferred:', (err as Error).message);
+  }
+  try {
     await bootstrapSystem();
+  } catch (err) {
+    console.warn('[bootstrap] failed:', (err as Error).message);
+  }
+  try {
     startWorkers();
   } catch (err) {
-    console.warn('[bootstrap] deferred:', (err as Error).message);
+    console.warn('[workers] failed to start:', (err as Error).message);
   }
 
-  console.log(`\n  YNK API ready → http://localhost:${env.PORT}/api\n  Docs         → http://localhost:${env.PORT}/api/docs\n`);
+  console.log(`\n  YNK API ready → http://localhost:${env.PORT}/api\n  API docs     → http://localhost:${env.PORT}/api/swagger\n`);
 
   const shutdown = async (signal: string) => {
     console.log(`\n[shutdown] ${signal}`);

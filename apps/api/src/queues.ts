@@ -2,13 +2,13 @@ import { Queue, JobsOptions } from 'bullmq';
 import { env } from './env';
 
 export const Q = {
-  automation: 'ynk:automation',
-  recurring: 'ynk:recurring',
-  ai: 'ynk:ai',
-  transcription: 'ynk:transcription',
-  notifications: 'ynk:notifications',
-  webhooks: 'ynk:webhooks',
-  email: 'ynk:email',
+  automation: 'ynk-automation',
+  recurring: 'ynk-recurring',
+  ai: 'ynk-ai',
+  transcription: 'ynk-transcription',
+  notifications: 'ynk-notifications',
+  webhooks: 'ynk-webhooks',
+  email: 'ynk-email',
 } as const;
 
 export type QueueName = (typeof Q)[keyof typeof Q];

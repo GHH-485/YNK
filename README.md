@@ -58,47 +58,47 @@ Copy-Item .env.example .env
 
 Open **http://localhost:8080** (or `http://<your-lan-ip>:8080`).
 
-The owner account is seeded from `SEED_OWNER_EMAIL` / `SEED_OWNER_PASSWORD` in `.env` (defaults: `owner@ynk.local` / `ChangeMe123!`). Change the password immediately: Settings → Security, or `node scripts/apply-schema.mjs --reset-password`.
+The owner account is seeded on first start from `YNK_BOOTSTRAP_EMAIL` / `YNK_BOOTSTRAP_PASSWORD` in `.env` (defaults: `owner@ynk.local` / `ChangeMe123!`). Change the password immediately under Settings → Security. Interactive API docs (Swagger) are at `/api/swagger`.
 
 ### Services and ports
 
-| Service | Container | Host port | Purpose |
+| Service | Container | Host port (default, set in `.env`) | Purpose |
 | --- | --- | --- | --- |
-| Web (SPA) | `ynk-web` | 3000 | Vite dev/server build |
-| API | `ynk-api` | 54000 | Fastify REST + GraphQL + WebSockets |
-| PostgreSQL | `ynk-db` | 5433 | Database (pgvector, ltree, pg_trgm) |
-| Redis | `ynk-redis` | 6380 | Queues, presence cache |
-| MinIO | `ynk-minio` | 9000 / 9001 | S3 API / console |
-| Caddy | `ynk-caddy` | 8080 | Reverse proxy + TLS |
-| Ollama | `ynk-ollama` | 11434 | Local models |
-| Whisper | `ynk-whisper` | 9002 | Speech-to-text |
-| TURN | `ynk-coturn` | 3478 | WebRTC relay |
+| Caddy (entry point) | `ynk-caddy` | 8080 (`HTTP_PORT`) | Reverse proxy, the URL you open |
+| Web (SPA) | `ynk-web` | 3000 (`WEB_HOST_PORT`) | Static build served by nginx |
+| API | `ynk-api` | 54000 (`API_HOST_PORT`) | Fastify REST + GraphQL + WebSockets |
+| PostgreSQL | `ynk-db` | 55432 (`POSTGRES_HOST_PORT`) | Database (pgvector, ltree, pg_trgm) |
+| Redis | `ynk-redis` | 56379 (`REDIS_HOST_PORT`) | Queues, presence cache |
+| MinIO | `ynk-minio` | 59000 / 59001 (`MINIO_HOST_PORT` / `MINIO_CONSOLE_HOST_PORT`) | S3 API / console |
+| Ollama | `ynk-ollama` | 51434 (`OLLAMA_HOST_PORT`) | Local models |
+| Whisper | `ynk-whisper` | 58000 (`WHISPER_HOST_PORT`) | Speech-to-text |
+| TURN | `ynk-coturn` | 53478 (`TURN_HOST_PORT`) | WebRTC relay |
 
-All data lives in `./data/` (`postgres`, `redis`, `minio`, `ollama`, `caddy`, `whisper`). Nothing leaves the machine.
+All data lives in `./data/` (`postgres`, `redis`, `minio`, `ollama`, `caddy`, `whisper-models`, `backups`). Nothing leaves the machine.
 
 ## Local AI setup
 
 Pull models once; they are stored in `./data/ollama`:
 
 ```bash
-docker compose exec ollama ollama pull llama3.1:8b        # chat model
-docker compose exec ollama ollama pull nomic-embed-text   # embeddings
+docker compose exec ynk-ollama ollama pull llama3.1:8b        # chat model
+docker compose exec ynk-ollama ollama pull nomic-embed-text   # embeddings
 ```
 
 Then index the workspace: **Settings → AI & models → Reindex**.
 
-- Chat model, temperature and context window are set through `OLLAMA_CHAT_MODEL`, `OLLAMA_TEMPERATURE`, `OLLAMA_CONTEXT_WINDOW`.
+- Chat model and temperature are set through `OLLAMA_CHAT_MODEL` and `OLLAMA_TEMPERATURE`.
 - Embeddings use `OLLAMA_EMBED_MODEL` and 768-dimension vectors in `ai_embeddings`.
 - Whisper model size: `WHISPER_MODEL=small` (or `base`, `medium`).
 - If no model is available, the UI says so instead of calling an external API.
 
 ## Access from other devices
 
-**LAN:** set `APP_ORIGIN=http://<lan-ip>:8080` and `CADDY_HOST=:8080` in `.env`, then open that URL on phones/laptops.
+**LAN:** set `APP_ORIGIN=http://<lan-ip>:8080` in `.env`, then open that URL on phones/laptops.
 
 **Tailscale (recommended, no port forwarding):** install Tailscale on the host and client, then use the host's tailnet IP or MagicDNS name with port 8080. Set `APP_ORIGIN` to that URL so cookies and WebSocket origins match.
 
-**Cloudflare Tunnel:** create a tunnel to `http://caddy:8080`, add the hostname to `.env`, and set `APP_ORIGIN=https://your.domain`. Caddy serves the SPA and proxies `/api`, `/ws` and `/storage`.
+**Cloudflare Tunnel:** create a tunnel to `http://ynk-caddy:80`, add the hostname to `.env`, and set `APP_ORIGIN=https://your.domain`. Caddy serves the SPA and proxies `/api`, `/ws` and `/storage`.
 
 ## Backups
 

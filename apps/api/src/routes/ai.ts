@@ -191,7 +191,7 @@ export default async function aiRoutes(app: FastifyInstance) {
     const agent = await one<any>('SELECT * FROM ai_agents WHERE id=$1', [id]);
     if (!agent) throw notFound();
     await requireWorkspaceAccess(req.user.sub, agent.workspace_id, 'edit');
-    const body = parse(z.object({ taskId: z.number().optional(), text: z.string().optional() }), req.body ?? {});
+    const body = parse(z.object({ taskId: z.coerce.number().optional(), text: z.string().optional() }), req.body ?? {});
     const config = await getAiConfig(agent.workspace_id);
     let context = body.text ?? '';
     if (body.taskId) {
@@ -331,7 +331,7 @@ export default async function aiRoutes(app: FastifyInstance) {
   });
 
   app.post('/ai/task-suggest', { preHandler: [app.authenticate] }, async (req) => {
-    const body = parse(z.object({ taskId: z.number() }), req.body);
+    const body = parse(z.object({ taskId: z.coerce.number() }), req.body);
     const { task } = await requireTaskAccess(req.user.sub, body.taskId, 'view');
     const config = await getAiConfig(task.workspace_id);
     const raw = await chat(

@@ -295,6 +295,32 @@ export async function runAutomation(automationId: string, ctx: TriggerContext): 
   }
 }
 
+/**
+ * Trigger events the task engine emits, with the dotted spellings people (and
+ * the web UI) have used for them. Both forms are accepted so automations saved
+ * either way fire.
+ */
+const EVENT_ALIASES: Record<string, string[]> = {
+  task_created: ['task.created'],
+  status_changed: ['task.status.changed', 'task.status_changed'],
+  priority_changed: ['task.priority.changed', 'task.priority_changed'],
+  assignee_added: ['task.assignee.added', 'task.assignee_added'],
+  assignee_removed: ['task.assignee.removed', 'task.assignee_removed'],
+  custom_field_changed: ['task.custom_field.changed', 'task.custom_field_changed'],
+};
+
+/** Map any accepted spelling of a trigger event to the engine's canonical name. */
+export function canonicalEvent(event: string): string {
+  for (const [canonical, aliases] of Object.entries(EVENT_ALIASES)) {
+    if (event === canonical || aliases.includes(event)) return canonical;
+  }
+  return event;
+}
+
+function eventSpellings(canonical: string): string[] {
+  return [canonical, ...(EVENT_ALIASES[canonical] ?? [])];
+}
+
 /** Load every automation in scope whose trigger.event matches. */
 export async function dispatchTrigger(payload: {
   workspaceId: string;
@@ -306,12 +332,12 @@ export async function dispatchTrigger(payload: {
   const rows = await q<any>(
     `SELECT a.id FROM automations a
      WHERE a.workspace_id=$1 AND a.enabled
-       AND a.trigger->>'event' = $2
+       AND a.trigger->>'event' = ANY($2::text[])
        AND (a.scope_id IS NULL
             OR (a.scope_type=$3 AND a.scope_id=$4)
             OR (a.scope_type='workspace'))
      LIMIT 50`,
-    [payload.workspaceId, payload.trigger, payload.scopeType, payload.scopeId],
+    [payload.workspaceId, eventSpellings(canonicalEvent(payload.trigger)), payload.scopeType, payload.scopeId],
   );
 
   const taskId = Number(payload.data.taskId);

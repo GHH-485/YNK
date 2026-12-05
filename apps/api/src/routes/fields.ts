@@ -182,7 +182,7 @@ export default async function fieldRoutes(app: FastifyInstance) {
     const field = await one<any>('SELECT * FROM custom_field_defs WHERE id=$1', [fieldId]);
     if (!field) throw notFound();
     await requireWorkspaceAccess(req.user.sub, field.workspace_id, 'edit');
-    const body = parse(z.object({ taskIds: z.array(z.number()).min(1) }), req.body);
+    const body = parse(z.object({ taskIds: z.array(z.coerce.number()).min(1) }), req.body);
     for (const taskId of body.taskIds) {
       await q(
         `INSERT INTO ai_field_jobs (field_id, task_id, status) VALUES ($1,$2,'queued')

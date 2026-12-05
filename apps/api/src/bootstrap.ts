@@ -409,7 +409,7 @@ export async function provisionWorkspace(input: {
   // Activity
   await q(
     `INSERT INTO activity_events (workspace_id, entity_type, entity_id, actor_id, verb, meta)
-     VALUES ($1,'workspace',$1,$2,'workspace.created','{}'::jsonb)`, [workspaceId, owner],
+     VALUES ($1,'workspace',$2,$3,'workspace.created','{}'::jsonb)`, [workspaceId, workspaceId, owner],
   );
 
   return { ...workspace, seeded: true, spaces, lists };

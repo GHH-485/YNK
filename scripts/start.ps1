@@ -34,6 +34,6 @@ if (-not $healthy) {
 Write-Host ""
 Write-Host "YNK is up:" -ForegroundColor Green
 Write-Host "  App:       http://localhost:$port"
-Write-Host "  API docs:  http://localhost:$port/api/docs"
+Write-Host "  API docs:  http://localhost:$port/api/swagger"
 Write-Host "  MinIO:     http://localhost:59001"
 Write-Host "  Login:     owner@ynk.local (see .env)"

@@ -234,7 +234,7 @@ export default async function planningRoutes(app: FastifyInstance) {
   });
 
   app.post('/time/start', { preHandler: [app.authenticate] }, async (req) => {
-    const body = parse(z.object({ taskId: z.number(), billable: z.boolean().optional(), notes: z.string().optional() }), req.body);
+    const body = parse(z.object({ taskId: z.coerce.number(), billable: z.boolean().optional(), notes: z.string().optional() }), req.body);
     const { task } = await requireTaskAccess(req.user.sub, body.taskId, 'edit');
     await q('UPDATE time_entries SET ended_at=now(), duration_seconds=extract(epoch FROM (now()-started_at))::int WHERE user_id=$1 AND ended_at IS NULL', [req.user.sub]);
     return one(
@@ -259,7 +259,7 @@ export default async function planningRoutes(app: FastifyInstance) {
   app.post('/time/entries', { preHandler: [app.authenticate] }, async (req) => {
     const body = parse(
       z.object({
-        taskId: z.number(), minutes: z.number().min(1).max(24 * 60 * 30),
+        taskId: z.coerce.number(), minutes: z.number().min(1).max(24 * 60 * 30),
         startedAt: z.string().optional(), billable: z.boolean().optional(), notes: z.string().optional(),
       }),
       req.body,
