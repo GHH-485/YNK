@@ -47,6 +47,7 @@ const schema = z.object({
   BACKUP_DIR: z.string().default('./data/backups'),
   LOG_LEVEL: z.string().default('info'),
   RATE_LIMIT_PER_MINUTE: z.coerce.number().default(600),
+  TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(5).default(1),
   TURN_URL: z.string().default('turn:localhost:53478'),
   TURN_USERNAME: z.string().default('ynk'),
   TURN_PASSWORD: z.string().default('ynk'),
@@ -59,5 +60,19 @@ if (!parsed.success) {
 }
 
 export const env = parsed.data;
+
+// Refuse to start in production with a guessable signing secret: anyone who knows it can forge logins.
+if (env.NODE_ENV === 'production') {
+  const weak = /change-?me|dev-only|insecure|example|secret$|password/i.test(env.JWT_SECRET) || env.JWT_SECRET.length < 32;
+  if (weak) {
+    console.error(
+      '\nFATAL: JWT_SECRET is missing, too short, or still a placeholder.\n' +
+      '  Put a long random value in .env, for example generated with:\n' +
+      '    PowerShell:  -join ((48..57)+(97..122) | Get-Random -Count 64 | % {[char]$_})\n' +
+      '    Linux/Mac:   openssl rand -hex 48\n',
+    );
+    process.exit(1);
+  }
+}
 export const isProd = env.NODE_ENV === 'production';
 export const allowedOrigins = env.APP_ORIGIN.split(',').map((o) => o.trim()).filter(Boolean);

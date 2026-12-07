@@ -1,8 +1,9 @@
 import type { Server as HttpServer } from 'node:http';
 import { Server } from 'socket.io';
-import { verifyAccess } from '../lib/auth';
+import { assertSessionActive, verifyAccess } from '../lib/auth';
 import { env, allowedOrigins } from '../env';
-import { requireWorkspaceAccess } from '../lib/permissions';
+import { requireChannelAccess, requireDocAccess, requireScopeAccess, requireTaskAccess, requireWorkspaceAccess, scopeRefFor } from '../lib/permissions';
+import { emitToChannelAudience, emitToSpaceAudience } from './bus';
 import { applyTaskPatch } from '../lib/tasks';
 import { one, q } from '../db';
 import { redis } from '../redis';
@@ -52,13 +53,12 @@ export function attachSocket(server: HttpServer): Server {
     pingTimeout: 25_000,
   });
 
-  io.use((socket, next) => {
+  io.use(async (socket, next) => {
     try {
-      const token =
-        (socket.handshake.auth?.token as string) ||
-        (socket.handshake.query?.token as string) ||
-        '';
+      // Sockets need the token in the handshake (browsers cannot set headers on WebSockets).
+      const token = (socket.handshake.auth?.token as string) || (socket.handshake.query?.token as string) || '';
       const claims = verifyAccess(token);
+      await assertSessionActive(claims);
       (socket.data as any).user = claims;
       next();
     } catch {
@@ -89,6 +89,9 @@ export function attachSocket(server: HttpServer): Server {
     socket.on('workspace:join', async (payload: { workspaceId: string }, ack?: Function) => {
       try {
         await requireWorkspaceAccess(user.sub, payload.workspaceId, 'view');
+        if (socket.data.workspaceId && socket.data.workspaceId !== payload.workspaceId) {
+          socket.leave(`workspace:${socket.data.workspaceId}`);
+        }
         socket.join(`workspace:${payload.workspaceId}`);
         socket.data.workspaceId = payload.workspaceId;
         await savePresence({});
@@ -101,11 +104,32 @@ export function attachSocket(server: HttpServer): Server {
       }
     });
 
-    socket.on('entity:subscribe', (payload: { entity: string; id: string | number }) => {
-      socket.join(`${payload.entity}:${payload.id}`);
+    // Rooms are only joined after a permission check. The room name is built by US from a
+    // fixed list of entity types, so nobody can join "workspace:<id>", "user:<id>" or "call:<id>" rooms by name.
+    socket.on('entity:subscribe', async (payload: { entity: string; id: string | number }, ack?: Function) => {
+      try {
+        const id = String(payload?.id ?? '');
+        if (!/^[\w-]{1,64}$/.test(id)) throw new Error('Invalid id');
+        switch (payload?.entity) {
+          case 'task': await requireTaskAccess(user.sub, Number(id), 'view'); break;
+          case 'doc': await requireDocAccess(user.sub, id, 'view'); break;
+          case 'list': await requireScopeAccess(user.sub, await scopeRefFor('list', id), 'view'); break;
+          case 'channel': {
+            const ch = await one<any>('SELECT * FROM channels WHERE id=$1', [id]);
+            if (!ch) throw new Error('Not found');
+            await requireChannelAccess(user.sub, ch, 'view');
+            break;
+          }
+          default: throw new Error('Unsupported entity');
+        }
+        socket.join(`entity:${payload.entity}:${id}`);
+        ack?.({ ok: true });
+      } catch (err) {
+        ack?.({ ok: false, error: (err as Error).message });
+      }
     });
     socket.on('entity:unsubscribe', (payload: { entity: string; id: string | number }) => {
-      socket.leave(`${payload.entity}:${payload.id}`);
+      socket.leave(`entity:${String(payload?.entity)}:${String(payload?.id)}`);
     });
 
     socket.on('typing', (payload: { entityType: string; entityId: string; typing: boolean }) => {
@@ -130,10 +154,13 @@ export function attachSocket(server: HttpServer): Server {
       try {
         const workspaceId = socket.data.workspaceId;
         if (!workspaceId) throw new Error('Join a workspace first');
+        // Same rule as the REST endpoint: you must be allowed to EDIT this task.
+        const { task } = await requireTaskAccess(user.sub, Number(payload?.taskId), 'edit');
+        if (task.workspace_id !== workspaceId) throw new Error('Task not found');
         const updated = await applyTaskPatch({
-          taskId: payload.taskId, workspaceId, actorId: user.sub, patch: payload.patch,
+          taskId: Number(payload.taskId), workspaceId, actorId: user.sub, patch: payload.patch ?? {},
         });
-        io.to(`workspace:${workspaceId}`).emit('task:updated', { task: updated });
+        await emitToSpaceAudience(workspaceId, task.space_id ?? null, 'task:updated', { task: updated });
         ack?.({ ok: true, task: updated });
       } catch (err) {
         ack?.({ ok: false, error: (err as Error).message });
@@ -141,21 +168,28 @@ export function attachSocket(server: HttpServer): Server {
     });
 
     socket.on('message:send', async (payload: { channelId: string; text: string }, ack?: Function) => {
+      try {
       const workspaceId = socket.data.workspaceId;
       if (!workspaceId) return ack?.({ ok: false });
-      const channel = await one<any>('SELECT * FROM channels WHERE id=$1', [payload.channelId]);
+      const text = String(payload?.text ?? '').slice(0, 20_000);
+      if (!text.trim()) return ack?.({ ok: false, error: 'Message is empty' });
+      const channel = await one<any>('SELECT * FROM channels WHERE id=$1 AND workspace_id=$2', [payload?.channelId, workspaceId]);
       if (!channel) return ack?.({ ok: false, error: 'Channel not found' });
-      const { q: query } = await import('../db');
+      await requireChannelAccess(user.sub, channel, 'comment');
+      payload = { channelId: payload.channelId, text };
       const message = await one<any>(
         `INSERT INTO messages (workspace_id, channel_id, author_id, body, body_text)
          VALUES ($1,$2,$3,$4,$5) RETURNING *`,
         [workspaceId, payload.channelId, user.sub, JSON.stringify({ text: payload.text }), payload.text],
       );
-      io.to(`workspace:${workspaceId}`).emit('message.created', {
+      await emitToChannelAudience(channel, 'message.created', {
         channelId: payload.channelId,
         message: { ...message, author_name: user.name },
       });
       ack?.({ ok: true, message });
+      } catch (err) {
+        ack?.({ ok: false, error: (err as Error).message });
+      }
     });
 
     // ── SyncUp / WebRTC signalling ───────────────────────────────────────────

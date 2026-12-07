@@ -1,3 +1,4 @@
+import { safeUrl } from '../lib/safeUrl';
 import { useMemo, useState } from 'react';
 import { Check, ChevronDown, Plus, Search, Star, X } from 'lucide-react';
 import { cn, fmtDate, PRIORITY_META, PRIORITY_META as PM } from '../lib/utils';
@@ -294,7 +295,7 @@ export function CustomFieldCell({
       );
     case 'url':
       return (
-        <a href={value ?? '#'} target="_blank" rel="noreferrer" className="max-w-[180px] truncate text-xs text-brand hover:underline">
+        <a href={safeUrl(value) ?? undefined} target="_blank" rel="noopener noreferrer" className="max-w-[180px] truncate text-xs text-brand hover:underline">
           {value || 'Add link'}
         </a>
       );

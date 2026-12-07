@@ -71,6 +71,22 @@ export async function resolveScopeAccess(
 ): Promise<AccessResult> {
   const base = await resolveWorkspaceAccess(userId, scope.workspaceId);
 
+  // Every space/folder/list named in the scope must really belong to this workspace.
+  // Without this, a user could pair their own workspaceId with another tenant's IDs.
+  if (scope.spaceId || scope.folderId || scope.listId) {
+    const owner = await one<{ s: string | null; f: string | null; l: string | null }>(
+      `SELECT (SELECT workspace_id::text FROM spaces  WHERE id=$1) AS s,
+              (SELECT workspace_id::text FROM folders WHERE id=$2) AS f,
+              (SELECT workspace_id::text FROM lists   WHERE id=$3) AS l`,
+      [scope.spaceId ?? null, scope.folderId ?? null, scope.listId ?? null],
+    );
+    const bad = (given: string | null | undefined, actual: string | null | undefined) =>
+      Boolean(given) && actual !== scope.workspaceId;
+    if (bad(scope.spaceId, owner?.s) || bad(scope.folderId, owner?.f) || bad(scope.listId, owner?.l)) {
+      throw notFound('Not found');
+    }
+  }
+
   // Workspace admins/owners bypass space privacy.
   if (base.role === 'owner' || base.role === 'admin') {
     return { ...base, access: 'full' };
@@ -98,6 +114,18 @@ export async function resolveScopeAccess(
 
   if (!member && (space.privacy === 'private' || base.role === 'guest')) {
     throw forbidden('This space is private');
+  }
+
+  // Private lists / folders: only the creator or a space member with full access
+  // (workspace owners and admins returned earlier).
+  for (const [table, id] of [['lists', scope.listId], ['folders', scope.folderId]] as const) {
+    if (!id) continue;
+    const row = await one<{ privacy: string | null; created_by: string | null }>(
+      `SELECT privacy::text AS privacy, created_by FROM ${table} WHERE id=$1`, [id],
+    );
+    if (row?.privacy === 'private' && row.created_by !== userId && member?.perm !== 'full') {
+      throw forbidden('This item is private');
+    }
   }
 
   // Space membership can only grant, never revoke, workspace-level access.
@@ -197,4 +225,63 @@ export async function currentWorkspace(
   );
   if (!ws) throw unauthorized('No workspace available');
   return ws;
+}
+
+/**
+ * Channel-scoped access. Private channels and DMs are visible only to their members
+ * (workspace owners/admins can still moderate, but not read DMs).
+ */
+export async function requireChannelAccess(
+  userId: string,
+  channel: { id: string; workspace_id: string; is_private?: boolean; kind?: string },
+  need: Access = 'view',
+) {
+  const access = await requireWorkspaceAccess(userId, channel.workspace_id, need);
+  const restricted = channel.is_private || channel.kind === 'dm' || channel.kind === 'group_dm';
+  if (restricted) {
+    const member = await one('SELECT 1 AS ok FROM channel_members WHERE channel_id=$1 AND user_id=$2', [channel.id, userId]);
+    if (!member) throw forbidden('You are not a member of this channel');
+  }
+  return access;
+}
+
+/** True if the user may read the task/doc an AI search hit came from (private spaces respected). */
+export async function canViewIndexed(
+  userId: string,
+  workspaceRole: WorkspaceRole,
+  hit: { entity_type: string; entity_id: string },
+): Promise<boolean> {
+  try {
+    if (hit.entity_type === 'task') {
+      await requireTaskAccess(userId, Number(hit.entity_id), 'view');
+      return true;
+    }
+    if (hit.entity_type === 'doc') {
+      await requireDocAccess(userId, hit.entity_id, 'view');
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  // Other indexed types cannot be verified individually: only owners/admins see them.
+  return workspaceRole === 'owner' || workspaceRole === 'admin';
+}
+
+/** Resolve a (scopeType, scopeId) pair to the workspace and ancestors it really lives in. */
+export async function scopeRefFor(scopeType: string, scopeId: string): Promise<ScopeRef> {
+  const id = String(scopeId);
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) throw notFound('Not found');
+  if (scopeType === 'workspace') return { workspaceId: id };
+  const table = scopeType === 'space' ? 'spaces' : scopeType === 'folder' ? 'folders' : scopeType === 'list' ? 'lists' : null;
+  if (!table) throw notFound('Not found');
+  const row = await one<any>(
+    table === 'spaces'
+      ? 'SELECT workspace_id FROM spaces WHERE id=$1'
+      : `SELECT workspace_id, space_id FROM ${table} WHERE id=$1`,
+    [id],
+  );
+  if (!row) throw notFound('Not found');
+  if (scopeType === 'space') return { workspaceId: row.workspace_id, spaceId: id };
+  if (scopeType === 'folder') return { workspaceId: row.workspace_id, spaceId: row.space_id, folderId: id };
+  return { workspaceId: row.workspace_id, spaceId: row.space_id, listId: id };
 }

@@ -100,6 +100,17 @@ export async function createTask(input: {
     [input.listId],
   );
   if (!list) throw badRequest('List not found');
+  // Defence in depth: the list, the parent task and any status must all live in THIS workspace.
+  const listOwner = await one<{ workspace_id: string }>('SELECT workspace_id FROM lists WHERE id=$1', [input.listId]);
+  if (listOwner?.workspace_id !== input.workspaceId) throw badRequest('List not found');
+  if (input.parentTaskId) {
+    const parent = await one('SELECT 1 AS ok FROM tasks WHERE id=$1 AND workspace_id=$2 AND deleted_at IS NULL', [input.parentTaskId, input.workspaceId]);
+    if (!parent) throw badRequest('Parent task not found');
+  }
+  if (input.fields?.status_id) {
+    const okStatus = await one('SELECT 1 AS ok FROM statuses WHERE id=$1 AND workspace_id=$2', [input.fields.status_id, input.workspaceId]);
+    if (!okStatus) throw badRequest('Unknown status');
+  }
 
   const fields = input.fields ?? {};
   const statusId =
@@ -237,8 +248,14 @@ export async function applyTaskPatch(input: {
      WHERE t.id=$1 AND t.deleted_at IS NULL`, [input.taskId],
   );
   if (!before) throw badRequest('Task not found');
+  // Never write to a task through another workspace's context.
+  if (before.workspace_id !== input.workspaceId) throw badRequest('Task not found');
 
   const patch = { ...input.patch };
+  if (patch.status_id) {
+    const okStatus = await one('SELECT 1 AS ok FROM statuses WHERE id=$1 AND workspace_id=$2', [patch.status_id, before.workspace_id]);
+    if (!okStatus) throw badRequest('Unknown status');
+  }
   const changes: Array<[string, unknown, unknown]> = [];
 
   if (patch.description && !patch.description_text) {
@@ -413,7 +430,7 @@ export async function listTasks(params: {
 
   const add = (sql: string, value: unknown) => {
     values.push(value);
-    where.push(sql.replace('$?', `$${values.length}`));
+    where.push(sql.split('$?').join(`$${values.length}`));
   };
 
   if (params.listId) add('v.primary_list_id = $?', params.listId);

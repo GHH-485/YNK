@@ -2,7 +2,7 @@ import { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { one, q } from '../db';
 import { badRequest, notFound, parse, uuidParam } from '../lib/http';
-import { requireScopeAccess, requireWorkspaceAccess } from '../lib/permissions';
+import { requireScopeAccess, requireWorkspaceAccess, scopeRefFor } from '../lib/permissions';
 import { listTasks } from '../lib/tasks';
 
 const configSchema = z.object({
@@ -24,6 +24,7 @@ const configSchema = z.object({
 export default async function viewRoutes(app: FastifyInstance) {
   app.get('/views', { preHandler: [app.authenticate] }, async (req) => {
     const { scopeType, scopeId } = req.query as { scopeType: string; scopeId: string };
+    await requireScopeAccess(req.user.sub, await scopeRefFor(scopeType, scopeId), 'view');
     const rows = await q(
       `SELECT v.*, (SELECT state FROM view_user_state s WHERE s.view_id=v.id AND s.user_id=$3) AS user_state
        FROM views v WHERE v.scope_type=$1 AND v.scope_id=$2 AND v.deleted_at IS NULL
@@ -46,13 +47,9 @@ export default async function viewRoutes(app: FastifyInstance) {
       }),
       req.body,
     );
-    const scope =
-      body.scopeType === 'list'
-        ? { workspaceId: body.workspaceId, listId: body.scopeId }
-        : body.scopeType === 'folder'
-          ? { workspaceId: body.workspaceId, folderId: body.scopeId }
-          : { workspaceId: body.workspaceId, spaceId: body.scopeType === 'workspace' ? undefined : body.scopeId };
-    await requireScopeAccess(req.user.sub, scope, 'view');
+    const scope = await scopeRefFor(body.scopeType, body.scopeId);
+    if (scope.workspaceId !== body.workspaceId) throw notFound();
+    await requireScopeAccess(req.user.sub, scope, 'edit');
     if (body.isDefault) {
       await q('UPDATE views SET is_default=false WHERE scope_type=$1 AND scope_id=$2', [body.scopeType, body.scopeId]);
     }
@@ -71,7 +68,7 @@ export default async function viewRoutes(app: FastifyInstance) {
     const id = uuidParam((req.params as any).id);
     const view = await one<any>('SELECT * FROM views WHERE id=$1 AND deleted_at IS NULL', [id]);
     if (!view) throw notFound();
-    await requireWorkspaceAccess(req.user.sub, view.workspace_id, 'view');
+    await requireScopeAccess(req.user.sub, await scopeRefFor(view.scope_type, view.scope_id), 'edit');
     const body = parse(
       z.object({
         name: z.string().optional(), config: configSchema.optional(),
@@ -90,9 +87,9 @@ export default async function viewRoutes(app: FastifyInstance) {
 
   app.delete('/views/:id', { preHandler: [app.authenticate] }, async (req) => {
     const id = uuidParam((req.params as any).id);
-    const view = await one<any>('SELECT workspace_id FROM views WHERE id=$1', [id]);
+    const view = await one<any>('SELECT workspace_id, scope_type, scope_id FROM views WHERE id=$1', [id]);
     if (!view) throw notFound();
-    await requireWorkspaceAccess(req.user.sub, view.workspace_id, 'view');
+    await requireScopeAccess(req.user.sub, await scopeRefFor(view.scope_type, view.scope_id), 'edit');
     await q('UPDATE views SET deleted_at=now() WHERE id=$1', [id]);
     return { ok: true };
   });
@@ -157,9 +154,9 @@ export default async function viewRoutes(app: FastifyInstance) {
 
   app.put('/views/:id/state', { preHandler: [app.authenticate] }, async (req) => {
     const id = uuidParam((req.params as any).id);
-    const view = await one<any>('SELECT workspace_id FROM views WHERE id=$1', [id]);
+    const view = await one<any>('SELECT workspace_id, scope_type, scope_id FROM views WHERE id=$1', [id]);
     if (!view) throw notFound();
-    await requireWorkspaceAccess(req.user.sub, view.workspace_id, 'view');
+    await requireScopeAccess(req.user.sub, await scopeRefFor(view.scope_type, view.scope_id), 'view');
     const body = parse(z.object({ state: z.record(z.any()) }), req.body);
     await q(
       `INSERT INTO view_user_state (view_id, user_id, state) VALUES ($1,$2,$3)
@@ -170,8 +167,11 @@ export default async function viewRoutes(app: FastifyInstance) {
   });
 
   app.post('/views/:id/reorder', { preHandler: [app.authenticate] }, async (req) => {
-    const body = parse(z.object({ ids: z.array(z.string().uuid()) }), req.body);
+    const body = parse(z.object({ ids: z.array(z.string().uuid()).max(500) }), req.body);
     for (const [index, id] of body.ids.entries()) {
+      const v = await one<any>('SELECT scope_type, scope_id FROM views WHERE id=$1 AND deleted_at IS NULL', [id]);
+      if (!v) continue;
+      await requireScopeAccess(req.user.sub, await scopeRefFor(v.scope_type, v.scope_id), 'edit');
       await q('UPDATE views SET position=$1 WHERE id=$2', [index, id]);
     }
     return { ok: true };

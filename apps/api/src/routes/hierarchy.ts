@@ -1,8 +1,8 @@
 import { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { one, q, tx } from '../db';
-import { badRequest, notFound, parse, uuidParam } from '../lib/http';
-import { currentWorkspace, requireWorkspaceAccess, resolveScopeAccess } from '../lib/permissions';
+import { badRequest, forbidden, notFound, parse, uuidParam } from '../lib/http';
+import { currentWorkspace, requireScopeAccess, requireWorkspaceAccess } from '../lib/permissions';
 import { logActivity } from '../lib/activity';
 import { provisionWorkspace } from '../bootstrap';
 
@@ -211,7 +211,7 @@ export default async function hierarchyRoutes(app: FastifyInstance) {
       }),
       req.body,
     );
-    await resolveScopeAccess(req.user.sub, { workspaceId: body.workspaceId, spaceId: body.spaceId });
+    await requireScopeAccess(req.user.sub, { workspaceId: body.workspaceId, spaceId: body.spaceId, folderId: body.parentFolderId ?? null }, 'edit');
     const folder = await one<any>(
       `INSERT INTO folders (workspace_id, space_id, parent_folder_id, name, icon, color, path, created_by)
        VALUES ($1,$2,$3,$4,$5,$6, ''::ltree, $7) RETURNING *`,
@@ -224,7 +224,7 @@ export default async function hierarchyRoutes(app: FastifyInstance) {
     const id = uuidParam((req.params as any).id);
     const folder = await one<any>('SELECT * FROM folders WHERE id=$1 AND deleted_at IS NULL', [id]);
     if (!folder) throw notFound('Folder not found');
-    await resolveScopeAccess(req.user.sub, { workspaceId: folder.workspace_id, spaceId: folder.space_id });
+    await requireScopeAccess(req.user.sub, { workspaceId: folder.workspace_id, spaceId: folder.space_id, folderId: id }, 'edit');
     const body = parse(
       z.object({
         name: z.string().optional(), icon: z.string().optional(), color: z.string().optional(),
@@ -235,7 +235,14 @@ export default async function hierarchyRoutes(app: FastifyInstance) {
     if (body.name) await q('UPDATE folders SET name=$1 WHERE id=$2', [body.name, id]);
     if (body.icon !== undefined) await q('UPDATE folders SET icon=$1 WHERE id=$2', [body.icon, id]);
     if (body.color !== undefined) await q('UPDATE folders SET color=$1 WHERE id=$2', [body.color, id]);
-    if (body.parentFolderId !== undefined) await q('UPDATE folders SET parent_folder_id=$1 WHERE id=$2', [body.parentFolderId, id]);
+    if (body.parentFolderId !== undefined) {
+      if (body.parentFolderId === id) throw badRequest('A folder cannot be its own parent');
+      if (body.parentFolderId) {
+        const parent = await one<any>('SELECT 1 AS ok FROM folders WHERE id=$1 AND workspace_id=$2 AND deleted_at IS NULL', [body.parentFolderId, folder.workspace_id]);
+        if (!parent) throw notFound('Parent folder not found');
+      }
+      await q('UPDATE folders SET parent_folder_id=$1 WHERE id=$2', [body.parentFolderId, id]);
+    }
     if (body.position !== undefined) await q('UPDATE folders SET position=$1 WHERE id=$2', [body.position, id]);
     return one('SELECT * FROM folders WHERE id=$1', [id]);
   });
@@ -244,7 +251,7 @@ export default async function hierarchyRoutes(app: FastifyInstance) {
     const id = uuidParam((req.params as any).id);
     const folder = await one<any>('SELECT * FROM folders WHERE id=$1', [id]);
     if (!folder) throw notFound('Folder not found');
-    await requireWorkspaceAccess(req.user.sub, folder.workspace_id, 'edit');
+    await requireScopeAccess(req.user.sub, { workspaceId: folder.workspace_id, spaceId: folder.space_id, folderId: id }, 'edit');
     await q('UPDATE folders SET deleted_at=now() WHERE id=$1', [id]);
     return { ok: true };
   });
@@ -260,7 +267,7 @@ export default async function hierarchyRoutes(app: FastifyInstance) {
       }),
       req.body,
     );
-    await resolveScopeAccess(req.user.sub, { workspaceId: body.workspaceId, spaceId: body.spaceId });
+    await requireScopeAccess(req.user.sub, { workspaceId: body.workspaceId, spaceId: body.spaceId, folderId: body.folderId ?? null }, 'edit');
     const list = await one<any>(
       `INSERT INTO lists (workspace_id, space_id, folder_id, name, icon, color, status_scope, created_by)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
@@ -285,7 +292,7 @@ export default async function hierarchyRoutes(app: FastifyInstance) {
     const id = uuidParam((req.params as any).id);
     const list = await one<any>('SELECT * FROM lists WHERE id=$1 AND deleted_at IS NULL', [id]);
     if (!list) throw notFound('List not found');
-    await resolveScopeAccess(req.user.sub, { workspaceId: list.workspace_id, spaceId: list.space_id });
+    await requireScopeAccess(req.user.sub, { workspaceId: list.workspace_id, spaceId: list.space_id, listId: id }, 'edit');
     const body = parse(
       z.object({
         name: z.string().optional(), description: z.string().optional(), icon: z.string().optional(),
@@ -299,7 +306,13 @@ export default async function hierarchyRoutes(app: FastifyInstance) {
     if (body.description !== undefined) await q('UPDATE lists SET description=$1 WHERE id=$2', [body.description, id]);
     if (body.icon !== undefined) await q('UPDATE lists SET icon=$1 WHERE id=$2', [body.icon, id]);
     if (body.color !== undefined) await q('UPDATE lists SET color=$1 WHERE id=$2', [body.color, id]);
-    if (body.folderId !== undefined) await q('UPDATE lists SET folder_id=$1 WHERE id=$2', [body.folderId, id]);
+    if (body.folderId !== undefined) {
+      if (body.folderId) {
+        const parent = await one<any>('SELECT 1 AS ok FROM folders WHERE id=$1 AND workspace_id=$2 AND deleted_at IS NULL', [body.folderId, list.workspace_id]);
+        if (!parent) throw notFound('Folder not found');
+      }
+      await q('UPDATE lists SET folder_id=$1 WHERE id=$2', [body.folderId, id]);
+    }
     if (body.position !== undefined) await q('UPDATE lists SET position=$1 WHERE id=$2', [body.position, id]);
     if (body.privacy !== undefined) await q('UPDATE lists SET privacy=$1 WHERE id=$2', [body.privacy, id]);
     if (body.settings) await q('UPDATE lists SET settings=$1::jsonb WHERE id=$2', [JSON.stringify(body.settings), id]);
@@ -309,17 +322,41 @@ export default async function hierarchyRoutes(app: FastifyInstance) {
 
   app.delete('/lists/:id', { preHandler: [app.authenticate] }, async (req) => {
     const id = uuidParam((req.params as any).id);
-    const list = await one<any>('SELECT workspace_id FROM lists WHERE id=$1', [id]);
+    const list = await one<any>('SELECT workspace_id, space_id FROM lists WHERE id=$1', [id]);
     if (!list) throw notFound('List not found');
-    await requireWorkspaceAccess(req.user.sub, list.workspace_id, 'edit');
+    await requireScopeAccess(req.user.sub, { workspaceId: list.workspace_id, spaceId: list.space_id, listId: id }, 'edit');
     await q('UPDATE lists SET deleted_at=now() WHERE id=$1', [id]);
     return { ok: true };
   });
 
   // ── Statuses ──────────────────────────────────────────────────────────────
+  /** Resolve a (scopeType, scopeId) pair to the workspace and ancestors it really lives in. */
+  async function statusScope(scopeType: string, scopeId: string) {
+    const id = uuidParam(scopeId, 'scopeId');
+    if (scopeType === 'workspace') return { workspaceId: id };
+    if (scopeType === 'space') {
+      const r = await one<any>('SELECT workspace_id FROM spaces WHERE id=$1', [id]);
+      if (!r) throw notFound();
+      return { workspaceId: r.workspace_id as string, spaceId: id };
+    }
+    if (scopeType === 'folder') {
+      const r = await one<any>('SELECT workspace_id, space_id FROM folders WHERE id=$1', [id]);
+      if (!r) throw notFound();
+      return { workspaceId: r.workspace_id as string, spaceId: r.space_id as string, folderId: id };
+    }
+    if (scopeType === 'list') {
+      const r = await one<any>('SELECT workspace_id, space_id FROM lists WHERE id=$1', [id]);
+      if (!r) throw notFound();
+      return { workspaceId: r.workspace_id as string, spaceId: r.space_id as string, listId: id };
+    }
+    throw badRequest('Invalid scopeType');
+  }
+
   app.get('/statuses', { preHandler: [app.authenticate] }, async (req) => {
     const { scopeType, scopeId } = req.query as { scopeType?: string; scopeId?: string };
     if (!scopeType || !scopeId) throw badRequest('scopeType and scopeId are required');
+    const scope = await statusScope(scopeType, scopeId);
+    await requireScopeAccess(req.user.sub, scope, 'view');
     return q('SELECT * FROM ynk_resolve_statuses($1::entity_scope,$2::uuid)', [scopeType, scopeId]);
   });
 
@@ -332,7 +369,9 @@ export default async function hierarchyRoutes(app: FastifyInstance) {
       }),
       req.body,
     );
-    await requireWorkspaceAccess(req.user.sub, body.workspaceId, 'edit');
+    const scope = await statusScope(body.scopeType, body.scopeId);
+    if (scope.workspaceId !== body.workspaceId) throw notFound();
+    await requireScopeAccess(req.user.sub, scope, 'edit');
     return one(
       `INSERT INTO statuses (workspace_id, scope_type, scope_id, name, color, bucket, position)
        VALUES ($1,$2,$3,$4,$5,$6,coalesce($7,(SELECT coalesce(max(position),0)+1 FROM statuses WHERE scope_id=$3)))
@@ -419,6 +458,23 @@ export default async function hierarchyRoutes(app: FastifyInstance) {
       req.body,
     );
     if (me.role !== 'owner' && body.role === 'owner') throw badRequest('Only an owner can transfer ownership');
+    const target = await one<{ role: string }>(
+      'SELECT role FROM workspace_members WHERE workspace_id=$1 AND user_id=$2', [workspaceId, userId],
+    );
+    if (!target) throw notFound('Member not found');
+    // Admins must not be able to demote, suspend or edit an owner (or fellow admins' roles).
+    if (me.role !== 'owner' && (target.role === 'owner' || (target.role === 'admin' && (body.role || body.status)))) {
+      throw forbidden('Only a workspace owner can change an owner or an admin');
+    }
+    // Never leave a workspace without an active owner.
+    const losingOwner = target.role === 'owner' && ((body.role && body.role !== 'owner') || (body.status && body.status !== 'active'));
+    if (losingOwner) {
+      const others = await one<{ n: string }>(
+        `SELECT count(*)::text AS n FROM workspace_members WHERE workspace_id=$1 AND role='owner' AND status='active' AND user_id<>$2`,
+        [workspaceId, userId],
+      );
+      if (Number(others?.n ?? 0) === 0) throw badRequest('A workspace needs at least one active owner');
+    }
     if (body.role) await q('UPDATE workspace_members SET role=$1 WHERE workspace_id=$2 AND user_id=$3', [body.role, workspaceId, userId]);
     if (body.status) await q('UPDATE workspace_members SET status=$1 WHERE workspace_id=$2 AND user_id=$3', [body.status, workspaceId, userId]);
     if (body.customRoleId !== undefined) await q('UPDATE workspace_members SET custom_role_id=$1 WHERE workspace_id=$2 AND user_id=$3', [body.customRoleId, workspaceId, userId]);
@@ -436,13 +492,15 @@ export default async function hierarchyRoutes(app: FastifyInstance) {
       }),
       req.body,
     );
-    await requireWorkspaceAccess(req.user.sub, body.workspaceId, 'full');
+    const inviterRole = (await requireWorkspaceAccess(req.user.sub, body.workspaceId, 'full')).role;
     const existing = await one<any>('SELECT id FROM users WHERE email=$1', [body.email]);
     if (!existing) throw badRequest('No YNK account with that email yet. Ask them to register first.');
     await q(
       `INSERT INTO workspace_members (workspace_id, user_id, role, status)
-       VALUES ($1,$2,$3,'invited') ON CONFLICT (workspace_id, user_id) DO UPDATE SET role=EXCLUDED.role`,
-      [body.workspaceId, existing.id, body.role],
+       VALUES ($1,$2,$3,'invited')
+       ON CONFLICT (workspace_id, user_id) DO UPDATE SET role=EXCLUDED.role
+       WHERE workspace_members.role NOT IN ('owner') AND (workspace_members.role <> 'admin' OR $4::boolean)`,
+      [body.workspaceId, existing.id, body.role, inviterRole === 'owner'],
     );
     return { ok: true };
   });

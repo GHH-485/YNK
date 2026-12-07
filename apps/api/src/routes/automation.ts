@@ -3,9 +3,29 @@ import crypto from 'node:crypto';
 import { z } from 'zod';
 import { one, q } from '../db';
 import { badRequest, notFound, parse, uuidParam } from '../lib/http';
-import { requireWorkspaceAccess } from '../lib/permissions';
+import { requireTaskAccess, requireWorkspaceAccess } from '../lib/permissions';
+import { assertPublicHttpUrl } from '../lib/security';
 import { canonicalEvent, runAutomation } from '../lib/automation';
 import { sha256 } from '../lib/auth';
+
+
+/** Verify a Git provider webhook: GitHub/Gitea HMAC-SHA256 of the raw body, or GitLab's shared token. */
+function verifyGitSignature(req: any, secret: string): boolean {
+  if (!secret) return false;
+  const safeEqual = (a: string, b: string) => {
+    const x = Buffer.from(a); const y = Buffer.from(b);
+    return x.length === y.length && crypto.timingSafeEqual(x, y);
+  };
+  const github = req.headers['x-hub-signature-256'] as string | undefined;
+  const gitea = req.headers['x-gitea-signature'] as string | undefined;
+  const gitlab = req.headers['x-gitlab-token'] as string | undefined;
+  const raw: string = typeof req.rawBody === 'string' ? req.rawBody : '';
+  const expected = crypto.createHmac('sha256', secret).update(raw).digest('hex');
+  if (github) return safeEqual(github.replace(/^sha256=/, ''), expected);
+  if (gitea) return safeEqual(gitea, expected);
+  if (gitlab) return safeEqual(gitlab, secret);
+  return false;
+}
 
 export default async function automationRoutes(app: FastifyInstance) {
   app.get('/automations', { preHandler: [app.authenticate] }, async (req) => {
@@ -80,6 +100,9 @@ export default async function automationRoutes(app: FastifyInstance) {
 
   app.get('/automations/:id/runs', { preHandler: [app.authenticate] }, async (req) => {
     const id = uuidParam((req.params as any).id);
+    const automation = await one<any>('SELECT workspace_id FROM automations WHERE id=$1', [id]);
+    if (!automation) throw notFound();
+    await requireWorkspaceAccess(req.user.sub, automation.workspace_id, 'view');
     return q('SELECT * FROM automation_runs WHERE automation_id=$1 ORDER BY created_at DESC LIMIT 100', [id]);
   });
 
@@ -105,8 +128,8 @@ export default async function automationRoutes(app: FastifyInstance) {
   // ── Outbound webhooks ─────────────────────────────────────────────────────
   app.get('/webhooks', { preHandler: [app.authenticate] }, async (req) => {
     const { workspaceId } = req.query as { workspaceId: string };
-    await requireWorkspaceAccess(req.user.sub, workspaceId, 'view');
-    return q('SELECT * FROM webhooks WHERE workspace_id=$1 ORDER BY created_at DESC', [workspaceId]);
+    await requireWorkspaceAccess(req.user.sub, workspaceId, 'full');
+    return q('SELECT id, workspace_id, name, url, events, active, last_status, last_fired_at, created_at FROM webhooks WHERE workspace_id=$1 ORDER BY created_at DESC', [workspaceId]);
   });
 
   app.post('/webhooks', { preHandler: [app.authenticate] }, async (req) => {
@@ -114,7 +137,8 @@ export default async function automationRoutes(app: FastifyInstance) {
       z.object({ workspaceId: z.string().uuid(), name: z.string(), url: z.string().url(), events: z.array(z.string()).optional() }),
       req.body,
     );
-    await requireWorkspaceAccess(req.user.sub, body.workspaceId, 'edit');
+    await requireWorkspaceAccess(req.user.sub, body.workspaceId, 'full');
+    await assertPublicHttpUrl(body.url);
     const secret = crypto.randomBytes(24).toString('hex');
     return one(
       `INSERT INTO webhooks (workspace_id, name, url, secret, events) VALUES ($1,$2,$3,$4,$5) RETURNING *`,
@@ -190,27 +214,33 @@ export default async function automationRoutes(app: FastifyInstance) {
   });
 
   // Public, signature-verified receiver.
-  app.post('/integrations/git/:provider/webhook', async (req, reply) => {
+  // The Git webhook is public by nature, so it must prove who is calling. It lives in its own
+  // encapsulated scope so we can keep the RAW request body (a signature is over exact bytes).
+  await app.register(async (hook) => {
+    hook.addContentTypeParser('application/json', { parseAs: 'string' }, (req: any, body: string, done) => {
+      req.rawBody = body;
+      try { done(null, JSON.parse(body)); } catch (err) { done(err as Error, undefined); }
+    });
+    hook.post('/integrations/git/:provider/webhook', { config: { rateLimit: { max: 120, timeWindow: '1 minute' } } }, async (req: any, reply) => {
     const { provider } = req.params as { provider: string };
     const payload = req.body as any;
-    const signature =
-      (req.headers['x-hub-signature-256'] as string) ??
-      (req.headers['x-gitlab-token'] as string) ??
-      (req.headers['x-gitea-signature'] as string) ??
-      '';
     const repository = payload?.repository?.full_name ?? payload?.repository?.name ?? payload?.project?.path_with_namespace ?? '';
     const integration = await one<any>(
       `SELECT * FROM git_integrations WHERE provider=$1 AND repository=$2 AND active`,
       [provider, repository],
     );
     if (!integration) return reply.code(202).send({ ok: true, ignored: 'no integration for repository' });
-    if (signature && !signature.includes(integration.webhook_secret)) {
+    if (!verifyGitSignature(req, integration.webhook_secret)) {
       return reply.code(401).send({ ok: false, error: 'invalid signature' });
     }
 
     const text = JSON.stringify(payload);
     const taskIds = [...text.matchAll(/YNK-(\d+)/gi)].map((m) => Number(m[1]));
-    const uniqueTaskIds = [...new Set(taskIds)];
+    // Only tasks that belong to the integration's own workspace may be linked or moved.
+    const candidateIds = [...new Set(taskIds)].filter((n) => Number.isSafeInteger(n)).slice(0, 50);
+    const uniqueTaskIds = candidateIds.length
+      ? (await q<{ id: string }>('SELECT id FROM tasks WHERE id = ANY($1::bigint[]) AND workspace_id=$2', [candidateIds, integration.workspace_id])).map((r) => Number(r.id))
+      : [];
     const pr = payload?.pull_request ?? payload?.object_attributes ?? payload?.merge_request ?? null;
     const kind = pr ? 'pr' : payload?.commits ? 'commit' : 'branch';
     const state = String(pr?.state ?? (pr?.merged ? 'merged' : 'open'));
@@ -238,9 +268,12 @@ export default async function automationRoutes(app: FastifyInstance) {
     }
     return { ok: true, linkedTasks: uniqueTaskIds };
   });
+  });
 
   app.get('/tasks/:id/git', { preHandler: [app.authenticate] }, async (req) => {
     const id = Number((req.params as any).id);
+    if (!Number.isInteger(id)) throw badRequest('Invalid task id');
+    await requireTaskAccess(req.user.sub, id, 'view');
     return q('SELECT * FROM git_links WHERE task_id=$1 ORDER BY created_at DESC', [id]);
   });
 

@@ -5,10 +5,10 @@ import multipart from '@fastify/multipart';
 import rateLimit from '@fastify/rate-limit';
 import swagger from '@fastify/swagger';
 import swaggerUi from '@fastify/swagger-ui';
-import { allowedOrigins, env } from './env';
+import { allowedOrigins, env, isProd } from './env';
 import './types';
 import { HttpError } from './lib/http';
-import { sha256, verifyAccess } from './lib/auth';
+import { assertSessionActive, sha256, verifyAccess } from './lib/auth';
 import { one, q, healthy } from './db';
 import { bootstrapSystem } from './bootstrap';
 import { ensureBucket } from './services/storage';
@@ -37,8 +37,9 @@ const app = Fastify({
     level: env.LOG_LEVEL,
     transport: env.NODE_ENV === 'development' ? { target: 'pino-pretty' } : undefined,
   },
-  bodyLimit: 30 * 1024 * 1024,
-  trustProxy: true,
+  bodyLimit: 8 * 1024 * 1024,
+  // Trust only the reverse proxy in front of us (Caddy), never a client-supplied X-Forwarded-For.
+  trustProxy: env.TRUST_PROXY_HOPS as any,
 });
 
 async function main() {
@@ -47,7 +48,6 @@ async function main() {
       if (!origin) return cb(null, true);
       if (allowedOrigins.includes(origin) || !env.NODE_ENV.startsWith('prod')) return cb(null, true);
       if (/^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(origin)) return cb(null, true);
-      if (/^https?:\/\/(\d{1,3}\.){3}\d{1,3}(:\d+)?$/.test(origin)) return cb(null, true);
       cb(new Error('Origin not allowed'), false);
     },
     credentials: true,
@@ -61,7 +61,7 @@ async function main() {
     keyGenerator: (req) => (req.user ? req.user.sub : req.ip),
   });
   await app.register(multipart, {
-    limits: { fileSize: 1024 * 1024 * 1024, files: 10 },
+    limits: { fileSize: Number(process.env.MAX_UPLOAD_MB ?? 100) * 1024 * 1024, files: 5 },
   });
 
   await app.register(swagger, {
@@ -80,18 +80,22 @@ async function main() {
       security: [{ bearer: [] }],
     },
   });
-  await app.register(swaggerUi, { routePrefix: '/api/swagger', uiConfig: { docExpansion: 'list' } });
+  // The interactive docs page is useful while developing but advertises every endpoint, so it is
+  // off in production unless you opt in with ENABLE_API_DOCS=true.
+  const docsEnabled = !isProd || process.env.ENABLE_API_DOCS === 'true';
+  if (docsEnabled) await app.register(swaggerUi, { routePrefix: '/api/swagger', uiConfig: { docExpansion: 'list' } });
 
   // ── Auth guard: JWT access token or YNK API key ──────────────────────────
   app.decorate('authenticate', async (req: any) => {
     const header = req.headers.authorization as string | undefined;
-    const token = header?.startsWith('Bearer ') ? header.slice(7) : (req.query?.token as string | undefined);
+    // Header only: tokens in URLs end up in logs, browser history and Referer headers.
+    const token = header?.startsWith('Bearer ') ? header.slice(7) : undefined;
     if (!token) throw Object.assign(new HttpError(401, 'Authentication required', 'unauthorized'), { statusCode: 401 });
 
     if (token.startsWith('ynk_')) {
       const key = await one<any>(
         `SELECT k.*, u.id AS user_id FROM api_keys k JOIN users u ON u.id=k.user_id
-         WHERE k.prefix=$1 AND k.key_hash=$2 AND k.revoked_at IS NULL
+         WHERE k.prefix=$1 AND k.key_hash=$2 AND k.revoked_at IS NULL AND u.deleted_at IS NULL
            AND (k.expires_at IS NULL OR k.expires_at > now())`,
         [token.slice(0, 12), sha256(token)],
       );
@@ -100,7 +104,9 @@ async function main() {
       await q('UPDATE api_keys SET last_used_at=now() WHERE id=$1', [key.id]).catch(() => undefined);
       return;
     }
-    req.user = verifyAccess(token);
+    const claims = verifyAccess(token);
+    await assertSessionActive(claims);
+    req.user = claims;
   });
 
   app.setErrorHandler((error: any, req, reply) => {
@@ -180,7 +186,7 @@ async function main() {
     console.warn('[workers] failed to start:', (err as Error).message);
   }
 
-  console.log(`\n  YNK API ready → http://localhost:${env.PORT}/api\n  API docs     → http://localhost:${env.PORT}/api/swagger\n`);
+  console.log(`\n  YNK API ready → http://localhost:${env.PORT}/api${docsEnabled ? `\n  API docs     → http://localhost:${env.PORT}/api/swagger` : ''}\n`);
 
   const shutdown = async (signal: string) => {
     console.log(`\n[shutdown] ${signal}`);

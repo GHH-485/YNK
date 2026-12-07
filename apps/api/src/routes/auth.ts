@@ -7,6 +7,8 @@ import {
 } from '../lib/auth';
 import { badRequest, parse, unauthorized, conflict } from '../lib/http';
 import { env } from '../env';
+import { assertNotLocked, clearFailures, firstUse, recordFailure } from '../lib/throttle';
+import { forbidden } from '../lib/http';
 import { provisionWorkspace } from '../bootstrap';
 
 const loginSchema = z.object({
@@ -15,17 +17,34 @@ const loginSchema = z.object({
   totp: z.string().optional(),
 });
 
+// A real bcrypt hash of a random value, used only to equalise login timing for unknown emails.
+let dummyHash: Promise<string> | null = null;
+const getDummyHash = () => (dummyHash ??= hashPassword(`${Math.random()}-${Date.now()}-dummy`));
+
 export default async function authRoutes(app: FastifyInstance) {
   app.post('/auth/login', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (req) => {
     const body = parse(loginSchema, req.body);
+    const acct = body.email.toLowerCase();
+    // Per-ACCOUNT lockout on top of the per-IP limit: guessing from many IPs still hits this wall.
+    await assertNotLocked('login', acct, 8);
     const user = await one<any>('SELECT * FROM users WHERE email=$1 AND deleted_at IS NULL', [body.email]);
-    if (!user || !(await verifyPassword(body.password, user.password_hash))) {
+    // Always run a password hash, even for unknown emails, so response time does not reveal which accounts exist.
+    const passwordOk = await verifyPassword(body.password, user?.password_hash ?? (await getDummyHash()));
+    if (!user || !passwordOk) {
+      await recordFailure('login', acct, 15 * 60);
       throw unauthorized('Incorrect email or password');
     }
     if (user.totp_enabled) {
       if (!body.totp) throw badRequest('Two-factor code required', { totpRequired: true });
-      if (!verifyTotp(user.totp_secret, body.totp)) throw unauthorized('Invalid two-factor code');
+      // 6-digit codes are guessable, so only a handful of wrong tries are allowed per account.
+      await assertNotLocked('totp', user.id, 5);
+      if (!verifyTotp(user.totp_secret, body.totp) || !(await firstUse(`login:${user.id}:${body.totp}`, 120))) {
+        await recordFailure('totp', user.id, 10 * 60);
+        throw unauthorized('Invalid two-factor code');
+      }
+      await clearFailures('totp', user.id);
     }
+    await clearFailures('login', acct);
     const tokens = await createSession(user.id, { userAgent: req.headers['user-agent'], ip: req.ip });
     await q('UPDATE users SET last_seen_at=now() WHERE id=$1', [user.id]);
     const workspaces = await q(
@@ -44,25 +63,29 @@ export default async function authRoutes(app: FastifyInstance) {
     };
   });
 
-  app.post('/auth/register', async (req) => {
+  app.post('/auth/register', { config: { rateLimit: { max: 10, timeWindow: '1 hour' } } }, async (req) => {
     const body = parse(
       z.object({
-        email: z.string().email(), password: z.string().min(8), name: z.string().min(1),
-        workspaceName: z.string().optional(), inviteToken: z.string().optional(),
+        email: z.string().email().max(254), password: z.string().min(8).max(200), name: z.string().min(1).max(120),
+        workspaceName: z.string().max(120).optional(), inviteToken: z.string().max(200).optional(),
       }),
       req.body,
     );
-    const existing = await one('SELECT id FROM users WHERE email=$1', [body.email]);
-    if (existing) throw conflict('An account with that email already exists');
-
-    const userCount = Number((await one<{ n: string }>('SELECT count(*)::text AS n FROM users'))?.n ?? 0);
-    const isFirst = userCount === 0;
-
-    const user = await one<any>(
-      `INSERT INTO users (email, password_hash, name, is_server_admin, onboarding_done)
-       VALUES ($1,$2,$3,$4,$5) RETURNING *`,
-      [body.email, await hashPassword(body.password), body.name, isFirst, false],
-    );
+    const passwordHash = await hashPassword(body.password);
+    // One transaction under a lock: two simultaneous sign-ups on an empty server can no longer both become server admin.
+    const { user, isFirst } = await tx(async (c) => {
+      await c.query('SELECT pg_advisory_xact_lock(727001)');
+      const count = Number((await c.query('SELECT count(*)::int AS n FROM users')).rows[0].n);
+      if (count > 0 && process.env.YNK_ALLOW_SIGNUP === 'false') throw forbidden('Sign-ups are disabled on this server');
+      const dup = await c.query('SELECT 1 FROM users WHERE email=$1', [body.email]);
+      if (dup.rowCount) throw conflict('An account with that email already exists');
+      const row = await c.query(
+        `INSERT INTO users (email, password_hash, name, is_server_admin, onboarding_done)
+         VALUES ($1,$2,$3,$4,$5) RETURNING *`,
+        [body.email, passwordHash, body.name, count === 0, false],
+      );
+      return { user: row.rows[0], isFirst: count === 0 };
+    });
 
     if (isFirst) {
       await provisionWorkspace({
@@ -79,7 +102,7 @@ export default async function authRoutes(app: FastifyInstance) {
     return { ...tokens, user: { id: user.id, email: user.email, name: user.name }, workspaces };
   });
 
-  app.post('/auth/refresh', async (req) => {
+  app.post('/auth/refresh', { config: { rateLimit: { max: 60, timeWindow: '1 minute' } } }, async (req) => {
     const body = parse(z.object({ refreshToken: z.string() }), req.body);
     return rotateSession(body.refreshToken);
   });
@@ -117,7 +140,7 @@ export default async function authRoutes(app: FastifyInstance) {
       z.object({
         name: z.string().min(1).optional(), title: z.string().optional(),
         timezone: z.string().optional(), theme: z.enum(['light', 'dark', 'system']).optional(),
-        locale: z.string().optional(), avatarUrl: z.string().optional(),
+        locale: z.string().max(20).optional(), avatarUrl: z.string().max(500).refine((v) => v === '' || v.startsWith('/storage/') || /^https:\/\//i.test(v), 'Avatar must be an https:// or /storage/ URL').optional(),
         onboardingDone: z.boolean().optional(),
       }),
       req.body,
@@ -143,11 +166,13 @@ export default async function authRoutes(app: FastifyInstance) {
 
   app.post('/auth/password', { preHandler: [app.authenticate] }, async (req) => {
     const body = parse(
-      z.object({ currentPassword: z.string(), newPassword: z.string().min(8) }),
+      z.object({ currentPassword: z.string().max(200), newPassword: z.string().min(8).max(200) }),
       req.body,
     );
+    await assertNotLocked('sensitive', req.user.sub, 5);
     const user = await one<any>('SELECT password_hash FROM users WHERE id=$1', [req.user.sub]);
     if (!user || !(await verifyPassword(body.currentPassword, user.password_hash))) {
+      await recordFailure('sensitive', req.user.sub, 15 * 60);
       throw unauthorized('Current password is incorrect');
     }
     const hash = await hashPassword(body.newPassword);
@@ -167,7 +192,11 @@ export default async function authRoutes(app: FastifyInstance) {
     const body = parse(z.object({ code: z.string().length(6) }), req.body);
     const user = await one<any>('SELECT totp_secret FROM users WHERE id=$1', [req.user.sub]);
     if (!user?.totp_secret) throw badRequest('Run 2FA setup first');
-    if (!verifyTotp(user.totp_secret, body.code)) throw badRequest('Invalid code');
+    await assertNotLocked('sensitive', req.user.sub, 5);
+    if (!verifyTotp(user.totp_secret, body.code)) {
+      await recordFailure('sensitive', req.user.sub, 15 * 60);
+      throw badRequest('Invalid code');
+    }
     await q('UPDATE users SET totp_enabled=true WHERE id=$1', [req.user.sub]);
     return { ok: true, enabled: true };
   });
@@ -175,8 +204,15 @@ export default async function authRoutes(app: FastifyInstance) {
   app.post('/auth/2fa/disable', { preHandler: [app.authenticate] }, async (req) => {
     const body = parse(z.object({ password: z.string(), code: z.string().length(6) }), req.body);
     const user = await one<any>('SELECT password_hash, totp_secret FROM users WHERE id=$1', [req.user.sub]);
-    if (!user || !(await verifyPassword(body.password, user.password_hash))) throw unauthorized('Wrong password');
-    if (!verifyTotp(user.totp_secret ?? '', body.code)) throw badRequest('Invalid code');
+    await assertNotLocked('sensitive', req.user.sub, 5);
+    if (!user || !(await verifyPassword(body.password, user.password_hash))) {
+      await recordFailure('sensitive', req.user.sub, 15 * 60);
+      throw unauthorized('Wrong password');
+    }
+    if (!verifyTotp(user.totp_secret ?? '', body.code)) {
+      await recordFailure('sensitive', req.user.sub, 15 * 60);
+      throw badRequest('Invalid code');
+    }
     await q('UPDATE users SET totp_enabled=false, totp_secret=NULL WHERE id=$1', [req.user.sub]);
     return { ok: true, enabled: false };
   });

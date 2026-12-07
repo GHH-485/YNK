@@ -2,11 +2,42 @@ import { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { one, q } from '../db';
 import { badRequest, notFound, parse, richTextToPlain, uuidParam } from '../lib/http';
-import { requireWorkspaceAccess } from '../lib/permissions';
+import { requireChannelAccess, requireScopeAccess, requireTaskAccess, requireWorkspaceAccess } from '../lib/permissions';
+import { forbidden } from '../lib/http';
 import { logActivity, mentionTargets, notify } from '../lib/activity';
-import { emitToWorkspace } from '../realtime/bus';
+import { emitToChannelAudience } from '../realtime/bus';
 import { createTask } from '../lib/tasks';
 import { env } from '../env';
+
+/** Load a message and make sure the caller can see the channel it lives in. */
+async function loadMessageFor(userId: string, id: string, need: 'view' | 'comment' | 'edit' = 'comment') {
+  const message = await one<any>('SELECT * FROM messages WHERE id=$1 AND deleted_at IS NULL', [id]);
+  if (!message) throw notFound();
+  if (message.channel_id) {
+    const channel = await one<any>('SELECT * FROM channels WHERE id=$1', [message.channel_id]);
+    if (channel) await requireChannelAccess(userId, channel, need);
+    else await requireWorkspaceAccess(userId, message.workspace_id, need);
+  } else {
+    await requireWorkspaceAccess(userId, message.workspace_id, need);
+  }
+  return message;
+}
+
+/** The channel row for a message (falls back to a public, workspace-wide audience). */
+async function channelOf(message: any) {
+  const ch = message.channel_id ? await one<any>('SELECT * FROM channels WHERE id=$1', [message.channel_id]) : null;
+  return ch ?? { id: message.channel_id ?? '', workspace_id: message.workspace_id };
+}
+
+/** Only real members of the workspace may be added to a channel. */
+async function onlyWorkspaceMembers(workspaceId: string, userIds: string[]): Promise<string[]> {
+  if (!userIds.length) return [];
+  const rows = await q<{ user_id: string }>(
+    `SELECT user_id FROM workspace_members WHERE workspace_id=$1 AND status='active' AND user_id = ANY($2::uuid[])`,
+    [workspaceId, userIds],
+  );
+  return rows.map((r) => r.user_id);
+}
 
 export default async function chatRoutes(app: FastifyInstance) {
   // ── Channels ──────────────────────────────────────────────────────────────
@@ -43,13 +74,14 @@ export default async function chatRoutes(app: FastifyInstance) {
       }),
       req.body,
     );
-    await requireWorkspaceAccess(req.user.sub, body.workspaceId, 'view');
+    await requireWorkspaceAccess(req.user.sub, body.workspaceId, 'edit');
+    if (body.spaceId) await requireScopeAccess(req.user.sub, { workspaceId: body.workspaceId, spaceId: body.spaceId }, 'edit');
     const channel = await one<any>(
       `INSERT INTO channels (workspace_id, space_id, name, kind, topic, is_private, created_by)
        VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
       [body.workspaceId, body.spaceId ?? null, body.name, body.kind ?? 'channel', body.topic ?? null, body.isPrivate ?? false, req.user.sub],
     );
-    const members = new Set([req.user.sub, ...(body.memberIds ?? [])]);
+    const members = new Set([req.user.sub, ...(await onlyWorkspaceMembers(body.workspaceId, body.memberIds ?? []))]);
     for (const userId of members) {
       await q('INSERT INTO channel_members (channel_id, user_id) VALUES ($1,$2) ON CONFLICT DO NOTHING', [channel!.id, userId]);
     }
@@ -60,9 +92,13 @@ export default async function chatRoutes(app: FastifyInstance) {
     const id = uuidParam((req.params as any).id);
     const channel = await one<any>('SELECT * FROM channels WHERE id=$1', [id]);
     if (!channel) throw notFound();
-    await requireWorkspaceAccess(req.user.sub, channel.workspace_id, 'view');
-    const body = parse(z.object({ userIds: z.array(z.string().uuid()) }), req.body);
-    for (const userId of body.userIds) {
+    const access = await requireChannelAccess(req.user.sub, channel, 'edit');
+    if (channel.kind === 'dm') throw forbidden('Members cannot be added to a direct message');
+    if (channel.is_private && channel.created_by !== req.user.sub && access.role !== 'owner' && access.role !== 'admin') {
+      throw forbidden('Only the channel creator or a workspace admin can add people to a private channel');
+    }
+    const body = parse(z.object({ userIds: z.array(z.string().uuid()).max(100) }), req.body);
+    for (const userId of await onlyWorkspaceMembers(channel.workspace_id, body.userIds)) {
       await q('INSERT INTO channel_members (channel_id, user_id) VALUES ($1,$2) ON CONFLICT DO NOTHING', [id, userId]);
     }
     return { ok: true };
@@ -73,7 +109,7 @@ export default async function chatRoutes(app: FastifyInstance) {
     const id = uuidParam((req.params as any).id);
     const channel = await one<any>('SELECT * FROM channels WHERE id=$1', [id]);
     if (!channel) throw notFound();
-    await requireWorkspaceAccess(req.user.sub, channel.workspace_id, 'view');
+    await requireChannelAccess(req.user.sub, channel, 'view');
     const { before, limit } = req.query as { before?: string; limit?: string };
     const messages = await q<any>(
       `SELECT m.*, u.name AS author_name, u.avatar_url AS author_avatar,
@@ -96,16 +132,24 @@ export default async function chatRoutes(app: FastifyInstance) {
     const id = uuidParam((req.params as any).id);
     const channel = await one<any>('SELECT * FROM channels WHERE id=$1', [id]);
     if (!channel) throw notFound();
-    await requireWorkspaceAccess(req.user.sub, channel.workspace_id, 'view');
+    await requireChannelAccess(req.user.sub, channel, 'comment');
     const body = parse(
       z.object({
-        text: z.string().min(1),
+        text: z.string().min(1).max(20_000),
         parentMessageId: z.string().uuid().nullable().optional(),
         taskId: z.coerce.number().nullable().optional(),
         kind: z.enum(['message', 'post', 'system']).optional(),
       }),
       req.body,
     );
+    if (body.taskId) {
+      const { task } = await requireTaskAccess(req.user.sub, body.taskId, 'view');
+      if (task.workspace_id !== channel.workspace_id) throw notFound('Task not found');
+    }
+    if (body.parentMessageId) {
+      const parent = await one<any>('SELECT 1 AS ok FROM messages WHERE id=$1 AND channel_id=$2', [body.parentMessageId, id]);
+      if (!parent) throw notFound('Parent message not found');
+    }
     const message = await one<any>(
       `INSERT INTO messages (workspace_id, channel_id, parent_message_id, author_id, body, body_text, task_id, kind)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
@@ -122,7 +166,7 @@ export default async function chatRoutes(app: FastifyInstance) {
       body: body.text.slice(0, 240), entityType: 'channel', entityId: id, actorId: req.user.sub,
     });
     const emitted = { ...message, author_name: author?.name, author_avatar: author?.avatar_url, reactions: [] };
-    emitToWorkspace(channel.workspace_id, 'message.created', { channelId: id, message: emitted });
+    await emitToChannelAudience(channel, 'message.created', { channelId: id, message: emitted });
     if (body.parentMessageId) {
       const parent = await one<any>('SELECT author_id FROM messages WHERE id=$1', [body.parentMessageId]);
       if (parent?.author_id && parent.author_id !== req.user.sub) {
@@ -141,11 +185,12 @@ export default async function chatRoutes(app: FastifyInstance) {
     const message = await one<any>('SELECT * FROM messages WHERE id=$1 AND deleted_at IS NULL', [id]);
     if (!message) throw notFound();
     if (message.author_id !== req.user.sub) throw badRequest('You can only edit your own messages');
-    const body = parse(z.object({ text: z.string().min(1) }), req.body);
+    await loadMessageFor(req.user.sub, id, 'comment');
+    const body = parse(z.object({ text: z.string().min(1).max(20_000) }), req.body);
     await q('UPDATE messages SET body=$1::jsonb, body_text=$2, edited_at=now() WHERE id=$3', [
       JSON.stringify({ text: body.text }), body.text, id,
     ]);
-    emitToWorkspace(message.workspace_id, 'message.updated', { channelId: message.channel_id, messageId: id, text: body.text });
+    await emitToChannelAudience(await channelOf(message), 'message.updated', { channelId: message.channel_id, messageId: id, text: body.text });
     return { ok: true };
   });
 
@@ -154,32 +199,30 @@ export default async function chatRoutes(app: FastifyInstance) {
     const message = await one<any>('SELECT * FROM messages WHERE id=$1', [id]);
     if (!message) throw notFound();
     if (message.author_id !== req.user.sub) {
-      await requireWorkspaceAccess(req.user.sub, message.workspace_id, 'edit');
+      const access = await requireWorkspaceAccess(req.user.sub, message.workspace_id, 'edit');
+      if (access.role !== 'owner' && access.role !== 'admin') throw forbidden('You can only delete your own messages');
     }
     await q('UPDATE messages SET deleted_at=now() WHERE id=$1', [id]);
-    emitToWorkspace(message.workspace_id, 'message.deleted', { channelId: message.channel_id, messageId: id });
+    await emitToChannelAudience(await channelOf(message), 'message.deleted', { channelId: message.channel_id, messageId: id });
     return { ok: true };
   });
 
   app.post('/messages/:id/reactions', { preHandler: [app.authenticate] }, async (req) => {
     const id = uuidParam((req.params as any).id);
-    const message = await one<any>('SELECT * FROM messages WHERE id=$1', [id]);
-    if (!message) throw notFound();
-    const body = parse(z.object({ emoji: z.string().min(1) }), req.body);
+    const message = await loadMessageFor(req.user.sub, id, 'comment');
+    const body = parse(z.object({ emoji: z.string().min(1).max(16) }), req.body);
     await q(
       `INSERT INTO message_reactions (message_id, user_id, emoji) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`,
       [id, req.user.sub, body.emoji],
     );
-    emitToWorkspace(message.workspace_id, 'message.reaction', { channelId: message.channel_id, messageId: id, emoji: body.emoji });
+    await emitToChannelAudience(await channelOf(message), 'message.reaction', { channelId: message.channel_id, messageId: id, emoji: body.emoji });
     return { ok: true };
   });
 
   /** Convert any chat message into a tracked task in a list. */
   app.post('/messages/:id/to-task', { preHandler: [app.authenticate] }, async (req) => {
     const id = uuidParam((req.params as any).id);
-    const message = await one<any>('SELECT * FROM messages WHERE id=$1 AND deleted_at IS NULL', [id]);
-    if (!message) throw notFound();
-    await requireWorkspaceAccess(req.user.sub, message.workspace_id, 'view');
+    const message = await loadMessageFor(req.user.sub, id, 'view');
     const body = parse(
       z.object({
         listId: z.string().uuid(), title: z.string().optional(),
@@ -190,6 +233,7 @@ export default async function chatRoutes(app: FastifyInstance) {
     );
     const list = await one<any>('SELECT space_id FROM lists WHERE id=$1', [body.listId]);
     if (!list) throw notFound('List not found');
+    await requireScopeAccess(req.user.sub, { workspaceId: message.workspace_id, listId: body.listId, spaceId: list.space_id }, 'edit');
     const text = message.body_text ?? '';
     const task = await createTask({
       workspaceId: message.workspace_id, listId: body.listId, actorId: req.user.sub,
@@ -213,7 +257,12 @@ export default async function chatRoutes(app: FastifyInstance) {
   // ── SyncUps calls ─────────────────────────────────────────────────────────
   app.post('/calls', { preHandler: [app.authenticate] }, async (req) => {
     const body = parse(z.object({ workspaceId: z.string().uuid(), channelId: z.string().uuid().optional() }), req.body);
-    await requireWorkspaceAccess(req.user.sub, body.workspaceId, 'view');
+    await requireWorkspaceAccess(req.user.sub, body.workspaceId, 'comment');
+    if (body.channelId) {
+      const ch = await one<any>('SELECT * FROM channels WHERE id=$1 AND workspace_id=$2', [body.channelId, body.workspaceId]);
+      if (!ch) throw notFound('Channel not found');
+      await requireChannelAccess(req.user.sub, ch, 'comment');
+    }
     const call = await one<any>(
       `INSERT INTO call_sessions (workspace_id, channel_id, started_by, participants)
        VALUES ($1,$2,$3,$4) RETURNING *`,
@@ -232,7 +281,10 @@ export default async function chatRoutes(app: FastifyInstance) {
     const id = uuidParam((req.params as any).id);
     const call = await one<any>('SELECT * FROM call_sessions WHERE id=$1', [id]);
     if (!call) throw notFound();
-    await requireWorkspaceAccess(req.user.sub, call.workspace_id, 'view');
+    const access = await requireWorkspaceAccess(req.user.sub, call.workspace_id, 'comment');
+    if (call.started_by !== req.user.sub && access.role !== 'owner' && access.role !== 'admin') {
+      throw forbidden('Only the person who started the call can end it');
+    }
     await q('UPDATE call_sessions SET ended_at=now() WHERE id=$1', [id]);
     return { ok: true };
   });
@@ -241,8 +293,9 @@ export default async function chatRoutes(app: FastifyInstance) {
     const id = uuidParam((req.params as any).id);
     const call = await one<any>('SELECT * FROM call_sessions WHERE id=$1', [id]);
     if (!call) throw notFound();
+    await requireWorkspaceAccess(req.user.sub, call.workspace_id, 'comment');
     const body = parse(z.object({ attachmentId: z.string().uuid() }), req.body);
-    const att = await one<any>('SELECT storage_key FROM attachments WHERE id=$1', [body.attachmentId]);
+    const att = await one<any>('SELECT storage_key FROM attachments WHERE id=$1 AND workspace_id=$2 AND deleted_at IS NULL', [body.attachmentId, call.workspace_id]);
     if (!att) throw notFound();
     await q('UPDATE call_sessions SET recording_key=$1 WHERE id=$2', [att.storage_key, id]);
     const transcription = await one<any>(

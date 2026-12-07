@@ -15,13 +15,23 @@ const QUEUE_LABEL: Record<string, string> = {
 };
 
 export function AdminPage() {
-  const { data: stats, isLoading } = useQuery({ queryKey: ['admin-stats'], queryFn: () => api.admin.stats() });
+  const { data: stats, isLoading, isError } = useQuery({ queryKey: ['admin-stats'], queryFn: () => api.admin.stats(), retry: false });
   const { data: backups = [], refetch: refetchBackups } = useQuery({ queryKey: ['admin-backups'], queryFn: () => api.admin.backups() });
   const { data: users = [] } = useQuery({ queryKey: ['admin-users'], queryFn: () => api.admin.users() });
   const [busy, setBusy] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
 
   if (isLoading) return <div className="flex h-full items-center justify-center"><Spinner /></div>;
+  // The server is the real gatekeeper (it answers 403 to non-admins); this just avoids showing an empty shell.
+  if (isError) {
+    return (
+      <div className="flex h-full flex-col items-center justify-center gap-2 text-center">
+        <Shield className="h-8 w-8 text-ink-3" />
+        <div className="text-sm font-medium">Server administrators only</div>
+        <div className="text-xs text-ink-3">You do not have permission to view this page.</div>
+      </div>
+    );
+  }
 
   const system = stats?.system ?? {};
   const workspaceStats = stats?.workspace ?? {};

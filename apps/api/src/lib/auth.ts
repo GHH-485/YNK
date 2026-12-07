@@ -29,7 +29,7 @@ export function signAccess(user: { id: string; email: string; name: string; is_s
 
 export function verifyAccess(token: string): AccessClaims {
   try {
-    return jwt.verify(token, env.JWT_SECRET) as AccessClaims;
+    return jwt.verify(token, env.JWT_SECRET, { algorithms: ['HS256'] }) as AccessClaims;
   } catch {
     throw unauthorized('Session expired');
   }
@@ -141,4 +141,15 @@ export function verifyTotp(secret: string, token: string, window = 1): boolean {
 
 export function totpUri(secret: string, email: string): string {
   return `otpauth://totp/${encodeURIComponent('YNK')}:${encodeURIComponent(email)}?secret=${secret}&issuer=YNK&algorithm=SHA1&digits=6&period=30`;
+}
+
+/** A signed token is not enough: the session must still exist (logout / password change / admin revoke) and the user must be active. */
+export async function assertSessionActive(claims: AccessClaims): Promise<void> {
+  const { one } = await import('../db');
+  const ok = await one(
+    `SELECT 1 AS ok FROM sessions s JOIN users u ON u.id=s.user_id
+      WHERE s.id=$1 AND s.user_id=$2 AND s.revoked_at IS NULL AND s.expires_at > now() AND u.deleted_at IS NULL`,
+    [claims.sid, claims.sub],
+  );
+  if (!ok) throw unauthorized('Session expired');
 }

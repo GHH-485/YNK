@@ -34,7 +34,7 @@ services:
       - ./data/postgres:/var/lib/postgresql/data
       - ./infra/postgres/init:/docker-entrypoint-initdb.d:ro
     ports:
-      - "${POSTGRES_HOST_PORT:-55432}:5432"
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-55432}:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-ynk} -d ${POSTGRES_DB:-ynk}"]
       interval: 5s
@@ -59,7 +59,7 @@ services:
     volumes:
       - ./data/redis:/data
     ports:
-      - "${REDIS_HOST_PORT:-56379}:6379"
+      - "127.0.0.1:${REDIS_HOST_PORT:-56379}:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD}", "ping"]
       interval: 5s
@@ -79,8 +79,8 @@ services:
     volumes:
       - ./data/minio:/data
     ports:
-      - "${MINIO_HOST_PORT:-59000}:9000"
-      - "${MINIO_CONSOLE_HOST_PORT:-59001}:9001"
+      - "127.0.0.1:${MINIO_HOST_PORT:-59000}:9000"
+      - "127.0.0.1:${MINIO_CONSOLE_HOST_PORT:-59001}:9001"
     healthcheck:
       test: ["CMD", "mc", "ready", "local"]
       interval: 5s
@@ -119,7 +119,7 @@ services:
     volumes:
       - ./data/whisper-models:/models
     ports:
-      - "${WHISPER_HOST_PORT:-58000}:8000"
+      - "127.0.0.1:${WHISPER_HOST_PORT:-58000}:8000"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/health')"]
       interval: 15s
@@ -137,7 +137,7 @@ services:
     volumes:
       - ./data/ollama:/root/.ollama
     ports:
-      - "${OLLAMA_HOST_PORT:-51434}:11434"
+      - "127.0.0.1:${OLLAMA_HOST_PORT:-51434}:11434"
     environment:
       OLLAMA_KEEP_ALIVE: 30m
       OLLAMA_MAX_LOADED_MODELS: 2
@@ -152,7 +152,7 @@ services:
     volumes:
       - ./data/ollama:/root/.ollama
     ports:
-      - "${OLLAMA_HOST_PORT:-51434}:11434"
+      - "127.0.0.1:${OLLAMA_HOST_PORT:-51434}:11434"
     environment:
       OLLAMA_KEEP_ALIVE: 30m
     deploy:
@@ -190,7 +190,7 @@ services:
       ynk-minio:
         condition: service_healthy
     ports:
-      - "${API_HOST_PORT:-54000}:4000"
+      - "127.0.0.1:${API_HOST_PORT:-54000}:4000"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     healthcheck:
@@ -208,7 +208,7 @@ services:
     container_name: ynk-web
     restart: unless-stopped
     ports:
-      - "${WEB_HOST_PORT:-3000}:80"
+      - "127.0.0.1:${WEB_HOST_PORT:-3000}:80"
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1/"]
       interval: 15s
@@ -221,9 +221,9 @@ services:
     container_name: ynk-caddy
     restart: unless-stopped
     ports:
-      - "${HTTP_PORT:-8080}:80"
-      - "${HTTPS_PORT:-8443}:443"
-      - "${HTTPS_PORT:-8443}:443/udp"
+      - "${BIND_ADDRESS:-127.0.0.1}:${HTTP_PORT:-8080}:80"
+      - "${BIND_ADDRESS:-127.0.0.1}:${HTTPS_PORT:-8443}:443"
+      - "${BIND_ADDRESS:-127.0.0.1}:${HTTPS_PORT:-8443}:443/udp"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - ./data/caddy/data:/data

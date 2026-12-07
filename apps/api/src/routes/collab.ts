@@ -1,10 +1,14 @@
 import { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { one, q } from '../db';
-import { badRequest, notFound, parse, richTextToPlain, uuidParam } from '../lib/http';
-import { requireDocAccess, requireTaskAccess, requireWorkspaceAccess } from '../lib/permissions';
+import { badRequest, forbidden, notFound, parse, richTextToPlain, uuidParam } from '../lib/http';
+import { escapeHtml } from '../lib/security';
+
+/** Download names: no path separators, angle brackets, quotes or control characters. */
+const safeFileName = (name: string) => (String(name || 'document').replace(/[<>:"/\\|?*\u0000-\u001f]+/g, '_').trim().slice(0, 100) || 'document');
+import { requireDocAccess, requireTaskAccess, requireWorkspaceAccess, requireScopeAccess } from '../lib/permissions';
 import { logActivity, mentionTargets, notify } from '../lib/activity';
-import { emitToWorkspace } from '../realtime/bus';
+import { emitToSpaceAudience, emitToWorkspace } from '../realtime/bus';
 import { indexEntity } from '../services/ai';
 
 export default async function collabRoutes(app: FastifyInstance) {
@@ -41,9 +45,18 @@ export default async function collabRoutes(app: FastifyInstance) {
       }),
       req.body,
     );
-    if (body.entityType === 'task') await requireTaskAccess(req.user.sub, Number(body.entityId), 'comment');
-    else if (body.entityType === 'doc') await requireDocAccess(req.user.sub, body.entityId, 'comment');
-    else await requireWorkspaceAccess(req.user.sub, body.workspaceId, 'view');
+    let audienceSpace: string | null = null;
+    if (body.entityType === 'task') {
+      const { task } = await requireTaskAccess(req.user.sub, Number(body.entityId), 'comment');
+      body.workspaceId = task.workspace_id;
+      audienceSpace = task.space_id ?? null;
+    } else if (body.entityType === 'doc') {
+      const { doc } = await requireDocAccess(req.user.sub, body.entityId, 'comment');
+      body.workspaceId = doc.workspace_id;
+      audienceSpace = doc.space_id ?? null;
+    } else {
+      await requireWorkspaceAccess(req.user.sub, body.workspaceId, 'comment');
+    }
 
     const doc =
       body.body ??
@@ -87,7 +100,7 @@ export default async function collabRoutes(app: FastifyInstance) {
       workspaceId: body.workspaceId, entityType: body.entityType, entityId: body.entityId,
       actorId: req.user.sub, verb: 'comment.created', newValue: { excerpt: plain.slice(0, 200) },
     });
-    emitToWorkspace(body.workspaceId, 'comment.created', {
+    await emitToSpaceAudience(body.workspaceId, audienceSpace, 'comment.created', {
       entityType: body.entityType, entityId: body.entityId, comment,
     });
     return comment;
@@ -97,7 +110,8 @@ export default async function collabRoutes(app: FastifyInstance) {
     const id = uuidParam((req.params as any).id);
     const comment = await one<any>('SELECT * FROM comments WHERE id=$1 AND deleted_at IS NULL', [id]);
     if (!comment) throw notFound();
-    await requireWorkspaceAccess(req.user.sub, comment.workspace_id, 'view');
+    const access = await requireWorkspaceAccess(req.user.sub, comment.workspace_id, 'comment');
+    const isModerator = access.role === 'owner' || access.role === 'admin';
     const body = parse(
       z.object({
         text: z.string().optional(), body: z.record(z.any()).optional(),
@@ -105,6 +119,9 @@ export default async function collabRoutes(app: FastifyInstance) {
       }),
       req.body,
     );
+    if ((body.text !== undefined || body.body !== undefined) && comment.author_id !== req.user.sub && !isModerator) {
+      throw forbidden('You can only edit your own comments');
+    }
     if (body.text !== undefined) {
       await q('UPDATE comments SET body_text=$1 WHERE id=$2', [body.text, id]);
       const doc = body.body ?? {
@@ -135,15 +152,19 @@ export default async function collabRoutes(app: FastifyInstance) {
     const id = uuidParam((req.params as any).id);
     const comment = await one<any>('SELECT * FROM comments WHERE id=$1', [id]);
     if (!comment) throw notFound();
-    await requireWorkspaceAccess(req.user.sub, comment.workspace_id, 'view');
+    const access = await requireWorkspaceAccess(req.user.sub, comment.workspace_id, 'comment');
+    if (comment.author_id !== req.user.sub && access.role !== 'owner' && access.role !== 'admin') {
+      throw forbidden('You can only delete your own comments');
+    }
     await q('UPDATE comments SET deleted_at=now() WHERE id=$1', [id]);
     return { ok: true };
   });
 
   app.post('/comments/:id/reactions', { preHandler: [app.authenticate] }, async (req) => {
     const id = uuidParam((req.params as any).id);
-    const comment = await one<any>('SELECT workspace_id FROM comments WHERE id=$1', [id]);
+    const comment = await one<any>('SELECT workspace_id FROM comments WHERE id=$1 AND deleted_at IS NULL', [id]);
     if (!comment) throw notFound();
+    await requireWorkspaceAccess(req.user.sub, comment.workspace_id, 'comment');
     const body = parse(z.object({ emoji: z.string().min(1).max(16) }), req.body);
     await q(
       `INSERT INTO comment_reactions (comment_id, user_id, emoji) VALUES ($1,$2,$3)
@@ -192,7 +213,12 @@ export default async function collabRoutes(app: FastifyInstance) {
       }),
       req.body,
     );
-    await requireWorkspaceAccess(req.user.sub, body.workspaceId, 'edit');
+    if (body.spaceId) await requireScopeAccess(req.user.sub, { workspaceId: body.workspaceId, spaceId: body.spaceId }, 'edit');
+    else await requireWorkspaceAccess(req.user.sub, body.workspaceId, 'edit');
+    if (body.parentDocId) {
+      const parent = await one<any>('SELECT 1 AS ok FROM docs WHERE id=$1 AND workspace_id=$2', [body.parentDocId, body.workspaceId]);
+      if (!parent) throw notFound('Parent document not found');
+    }
     return one(
       `INSERT INTO docs (workspace_id, space_id, parent_doc_id, title, icon, is_wiki, path, created_by, updated_by)
        VALUES ($1,$2,$3,$4,$5,$6,''::ltree,$7,$7) RETURNING *`,
@@ -258,7 +284,7 @@ export default async function collabRoutes(app: FastifyInstance) {
         await q('INSERT INTO doc_links (source_doc_id, target_doc_id) VALUES ($1,$2) ON CONFLICT DO NOTHING', [id, target]);
       }
     }
-    emitToWorkspace(doc.workspace_id, 'doc.updated', { docId: id, by: req.user.sub });
+    await emitToSpaceAudience(doc.workspace_id, doc.space_id ?? null, 'doc.updated', { docId: id, by: req.user.sub });
     return one('SELECT * FROM docs WHERE id=$1', [id]);
   });
 
@@ -301,15 +327,15 @@ export default async function collabRoutes(app: FastifyInstance) {
     const { doc } = await requireDocAccess(req.user.sub, id, 'view');
     const { format } = req.query as { format?: string };
     if (format === 'html') {
-      const html = `<!doctype html><html><head><meta charset="utf-8"><title>${doc.title}</title>
+      const html = `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(doc.title)}</title>
 <style>body{font-family:Inter,system-ui,sans-serif;max-width:760px;margin:48px auto;line-height:1.7;color:#111}
 h1{font-size:32px} .badge{font-size:11px;border:1px solid #22c55e;color:#16a34a;padding:2px 8px;border-radius:999px}</style>
-</head><body><h1>${doc.title}</h1>${doc.verified ? '<span class="badge">Verified wiki</span>' : ''}
+</head><body><h1>${escapeHtml(doc.title)}</h1>${doc.verified ? '<span class="badge">Verified wiki</span>' : ''}
 <pre style="white-space:pre-wrap;font-family:inherit">${(doc.content_text ?? '').replace(/[<>&]/g, (c: string) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' }[c] as string))}</pre></body></html>`;
-      return { filename: `${doc.title}.html`, content: html, mime: 'text/html' };
+      return { filename: `${safeFileName(doc.title)}.html`, content: html, mime: 'text/html' };
     }
     return {
-      filename: `${doc.title}.md`,
+      filename: `${safeFileName(doc.title)}.md`,
       content: `# ${doc.title}\n\n${doc.content_text ?? ''}`,
       mime: 'text/markdown',
     };

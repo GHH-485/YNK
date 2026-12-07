@@ -5,6 +5,7 @@ import { Q, getQueue } from '../queues';
 import { dispatchTrigger } from '../lib/automation';
 import { processDueRecurrences, spawnOccurrence } from '../lib/recurrence';
 import { notify } from '../lib/activity';
+import { assertPublicHttpUrl } from '../lib/security';
 import { indexEntity, answerWithRag, chat, getAiConfig, parseJsonLoose } from '../services/ai';
 import { getObjectBuffer, putObject } from '../services/storage';
 import { transcribe } from '../services/whisper';
@@ -86,8 +87,8 @@ export function startWorkers(): void {
         return indexEntity({ workspaceId, entityType, entityId, text });
       }
       if (job.name === 'ask') {
-        const { workspaceId, question, history } = job.data;
-        const result = await answerWithRag(workspaceId, question, history ?? []);
+        const { workspaceId, question, history, userId } = job.data;
+        const result = await answerWithRag(workspaceId, question, history ?? [], userId);
         if (job.data.threadId) {
           await q(
             `INSERT INTO ai_messages (thread_id, role, content, citations) VALUES ($1,'assistant',$2,$3)`,
@@ -213,6 +214,8 @@ export function startWorkers(): void {
       const signature = secret
         ? crypto.createHmac('sha256', String(secret)).update(body).digest('hex')
         : '';
+      // Re-check at delivery time: DNS can change after a webhook was saved (SSRF / DNS rebinding).
+      await assertPublicHttpUrl(String(url));
       const res = await fetch(url, {
         method: 'POST',
         headers: {
@@ -221,6 +224,7 @@ export function startWorkers(): void {
           ...(signature ? { 'x-ynk-signature': signature } : {}),
         },
         body,
+        redirect: 'manual',
         signal: AbortSignal.timeout(15_000),
       });
       await q(

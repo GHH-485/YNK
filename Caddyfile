@@ -26,10 +26,13 @@
 		X-Content-Type-Options "nosniff"
 		X-Frame-Options "SAMEORIGIN"
 		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "camera=(self), microphone=(self), geolocation=(), payment=()"
+		Cross-Origin-Opener-Policy "same-origin"
 		-Server
 	}
 
 	handle /api/* {
+		header Cache-Control "no-store"
 		reverse_proxy ynk-api:4000 {
 			health_uri /api/health
 			health_interval 15s
@@ -44,6 +47,10 @@
 	}
 
 	handle /storage/* {
+		# Uploaded files share this origin with the app. This CSP sandboxes anything opened directly,
+		# so even a file that slipped past upload checks cannot run script or read the app's login.
+		header Content-Security-Policy "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
+		header X-Content-Type-Options "nosniff"
 		uri strip_prefix /storage
 		reverse_proxy ynk-minio:9000 {
 			flush_interval -1

@@ -6,9 +6,9 @@ import * as syncProtocol from 'y-protocols/sync';
 import * as awarenessProtocol from 'y-protocols/awareness';
 import * as encoding from 'lib0/encoding';
 import * as decoding from 'lib0/decoding';
-import { verifyAccess } from '../lib/auth';
+import { assertSessionActive, verifyAccess } from '../lib/auth';
 import { one, q } from '../db';
-import { requireDocAccess } from '../lib/permissions';
+import { requireDocAccess, requireWorkspaceAccess } from '../lib/permissions';
 
 const MSG_SYNC = 0;
 const MSG_AWARENESS = 1;
@@ -179,17 +179,27 @@ export function attachYjs(server: HttpServer) {
         request.headers.authorization?.replace('Bearer ', '') ??
         '';
       const claims = verifyAccess(token);
+      await assertSessionActive(claims);
       const room = decodeURIComponent(url.pathname.replace('/ws/yjs/', ''));
       if (!room) throw new Error('Missing room');
 
+      // Only two kinds of room exist, and each one is permission-checked. Arbitrary room
+      // names used to be accepted, which let anyone allocate server memory or squat on a name.
+      const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
       if (room.startsWith('doc:')) {
+        if (!uuid.test(room.slice(4))) throw new Error('Bad room');
         await requireDocAccess(claims.sub, room.slice(4), 'edit');
       } else if (room.startsWith('whiteboard:')) {
+        if (!uuid.test(room.slice(11))) throw new Error('Bad room');
         const board = await one<{ workspace_id: string }>(
           'SELECT workspace_id FROM whiteboards WHERE id=$1', [room.slice(11)],
         );
         if (!board) throw new Error('Board not found');
+        await requireWorkspaceAccess(claims.sub, board.workspace_id, 'edit');
+      } else {
+        throw new Error('Unknown room type');
       }
+      if ((rooms.get(room)?.conns.size ?? 0) >= 100) throw new Error('Room is full');
 
       wss.handleUpgrade(request, socket, head, (ws) => {
         handleConnection(ws, room).catch((err) => {

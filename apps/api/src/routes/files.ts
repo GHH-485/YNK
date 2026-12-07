@@ -1,45 +1,79 @@
 import { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { one, q } from '../db';
-import { badRequest, notFound, uuidParam } from '../lib/http';
+import { HttpError, badRequest, notFound, uuidParam } from '../lib/http';
+import { keySegment } from '../lib/security';
+import { MAX_UPLOAD_BYTES, checkUpload } from '../lib/upload';
 import { requireWorkspaceAccess } from '../lib/permissions';
 import { buildKey, deleteObject, putObject, signedUrl } from '../services/storage';
 import { addJob, Q } from '../queues';
 
+
+const ENTITY_TYPES = new Set(['workspace', 'task', 'doc', 'comment', 'message', 'channel', 'list', 'space', 'whiteboard', 'avatar', 'clips', 'call', 'form']);
+
+/**
+ * One upload path for files and clips: permission, size, quota, real-type check, safe key, safe headers.
+ */
+async function storeUpload(req: any, opts: { defaultEntity: string; source: string }) {
+  let data;
+  try {
+    data = await req.file({ limits: { fileSize: MAX_UPLOAD_BYTES } });
+  } catch {
+    throw new HttpError(413, 'File is too large', 'too_large');
+  }
+  if (!data) throw badRequest('No file uploaded');
+  const fields = data.fields as Record<string, any>;
+  const workspaceId = String(fields.workspaceId?.value ?? fields.workspaceid?.value ?? '');
+  uuidParam(workspaceId, 'workspaceId');
+  // Guests are read-only; uploading needs at least comment access.
+  await requireWorkspaceAccess(req.user.sub, workspaceId, 'comment');
+
+  const requestedType = String(fields.entityType?.value ?? 'workspace');
+  const entityType = ENTITY_TYPES.has(requestedType) ? requestedType : 'workspace';
+  const entityId = keySegment(fields.entityId?.value, opts.defaultEntity);
+
+  let buffer: Buffer;
+  try {
+    buffer = await data.toBuffer();
+  } catch {
+    throw new HttpError(413, 'File is too large', 'too_large');
+  }
+  if (data.file.truncated || buffer.length > MAX_UPLOAD_BYTES) throw new HttpError(413, 'File is too large', 'too_large');
+  if (buffer.length === 0) throw badRequest('The file is empty');
+
+  // Decide the type from the file's real bytes, never from the name or the browser's claim.
+  const verdict = checkUpload(data.filename ?? 'file', buffer);
+
+  const quota = await one<any>('SELECT storage_used_bytes, storage_quota_bytes FROM workspaces WHERE id=$1', [workspaceId]);
+  if (quota && Number(quota.storage_quota_bytes) > 0 && Number(quota.storage_used_bytes) + buffer.length > Number(quota.storage_quota_bytes)) {
+    throw new HttpError(413, 'Workspace storage quota exceeded', 'quota_exceeded');
+  }
+
+  const filename = String(data.filename ?? 'file').replace(/[\u0000-\u001f\u007f/\\]+/g, '_').slice(0, 200);
+  const key = buildKey({ workspaceId, entityType, entityId, filename });
+  await putObject(key, buffer, verdict.mime, { inline: verdict.inline });
+  const attachment = await one<any>(
+    `INSERT INTO attachments
+      (workspace_id, entity_type, entity_id, uploader_id, storage_key, filename, mime_type, size_bytes, meta)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
+    [
+      workspaceId, entityType, entityId, req.user.sub, key, filename, verdict.mime, buffer.length,
+      JSON.stringify({ source: opts.source, duration: fields.duration?.value ?? null }),
+    ],
+  );
+  await q('UPDATE workspaces SET storage_used_bytes = storage_used_bytes + $1 WHERE id=$2', [buffer.length, workspaceId]);
+  const url = await signedUrl(key, 3600, { mime: verdict.mime, filename });
+  return {
+    ...attachment,
+    url,
+    isMedia: /^(image|video|audio)\//.test(verdict.mime),
+    transcriptionQueued: false,
+  };
+}
+
 export default async function fileRoutes(app: FastifyInstance) {
-  app.post('/files', { preHandler: [app.authenticate] }, async (req) => {
-    const data = await req.file();
-    if (!data) throw badRequest('No file uploaded');
-    const fields = data.fields as Record<string, any>;
-    const workspaceId = fields.workspaceId?.value ?? fields.workspaceid?.value;
-    if (!workspaceId) throw badRequest('workspaceId field is required');
-    await requireWorkspaceAccess(req.user.sub, workspaceId, 'view');
-
-    const entityType = fields.entityType?.value ?? 'workspace';
-    const entityId = fields.entityId?.value ?? 'general';
-    const buffer = await data.toBuffer();
-    const key = buildKey({ workspaceId, entityType, entityId, filename: data.filename });
-
-    await putObject(key, buffer, data.mimetype || 'application/octet-stream');
-    const attachment = await one<any>(
-      `INSERT INTO attachments
-        (workspace_id, entity_type, entity_id, uploader_id, storage_key, filename, mime_type, size_bytes, meta)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
-      [
-        workspaceId, entityType, entityId, req.user.sub, key, data.filename,
-        data.mimetype || 'application/octet-stream', buffer.length,
-        JSON.stringify({ source: fields.source?.value ?? 'upload' }),
-      ],
-    );
-
-    await q('UPDATE workspaces SET storage_used_bytes = storage_used_bytes + $1 WHERE id=$2', [buffer.length, workspaceId]);
-    const url = await signedUrl(key);
-    return {
-      ...attachment,
-      url,
-      isMedia: /^(image|video|audio)\//.test(data.mimetype),
-      transcriptionQueued: false,
-    };
+  app.post('/files', { config: { rateLimit: { max: 60, timeWindow: '1 minute' } }, preHandler: [app.authenticate] }, async (req) => {
+    return storeUpload(req, { defaultEntity: 'general', source: 'upload' });
   });
 
   app.get('/files', { preHandler: [app.authenticate] }, async (req) => {
@@ -52,7 +86,7 @@ export default async function fileRoutes(app: FastifyInstance) {
        ORDER BY a.created_at DESC LIMIT 200`,
       [workspaceId, entityType ?? null, entityId ?? null],
     );
-    return Promise.all(rows.map(async (r) => ({ ...r, url: await signedUrl(r.storage_key) })));
+    return Promise.all(rows.map(async (r) => ({ ...r, url: await signedUrl(r.storage_key, 3600, { mime: r.mime_type, filename: r.filename }) })));
   });
 
   app.get('/files/:id/url', { preHandler: [app.authenticate] }, async (req) => {
@@ -60,7 +94,7 @@ export default async function fileRoutes(app: FastifyInstance) {
     const att = await one<any>('SELECT * FROM attachments WHERE id=$1 AND deleted_at IS NULL', [id]);
     if (!att) throw notFound();
     await requireWorkspaceAccess(req.user.sub, att.workspace_id, 'view');
-    return { url: await signedUrl(att.storage_key), filename: att.filename, mime: att.mime_type };
+    return { url: await signedUrl(att.storage_key, 3600, { mime: att.mime_type, filename: att.filename }), filename: att.filename, mime: att.mime_type };
   });
 
   app.delete('/files/:id', { preHandler: [app.authenticate] }, async (req) => {
@@ -88,35 +122,15 @@ export default async function fileRoutes(app: FastifyInstance) {
   });
 
   /** Upload a completed screen/webcam recording. */
-  app.post('/clips', { preHandler: [app.authenticate] }, async (req) => {
-    const data = await req.file();
-    if (!data) throw badRequest('No recording uploaded');
-    const fields = data.fields as Record<string, any>;
-    const workspaceId = fields.workspaceId?.value;
-    if (!workspaceId) throw badRequest('workspaceId field is required');
-    await requireWorkspaceAccess(req.user.sub, workspaceId, 'view');
-    const entityType = fields.entityType?.value ?? 'workspace';
-    const entityId = fields.entityId?.value ?? 'clips';
-    const buffer = await data.toBuffer();
-    const key = buildKey({ workspaceId, entityType, entityId, filename: data.filename });
-    await putObject(key, buffer, data.mimetype || 'video/webm');
-    const attachment = await one<any>(
-      `INSERT INTO attachments
-        (workspace_id, entity_type, entity_id, uploader_id, storage_key, filename, mime_type, size_bytes, meta)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
-      [
-        workspaceId, entityType, entityId, req.user.sub, key, data.filename,
-        data.mimetype || 'video/webm', buffer.length,
-        JSON.stringify({ source: 'clip', duration: fields.duration?.value ?? null }),
-      ],
-    );
+  app.post('/clips', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } }, preHandler: [app.authenticate] }, async (req) => {
+    const attachment = await storeUpload(req, { defaultEntity: 'clips', source: 'clip' });
     const transcription = await one<any>(
       `INSERT INTO transcriptions (workspace_id, entity_type, entity_id, status)
        VALUES ($1,$2,$3,'queued') RETURNING *`,
-      [workspaceId, entityType, entityId],
+      [attachment.workspace_id, attachment.entity_type, attachment.entity_id],
     );
     await addJob(Q.transcription, 'transcribe', { transcriptionId: transcription!.id });
-    return { attachment, transcriptionId: transcription!.id, url: await signedUrl(key) };
+    return { attachment, transcriptionId: transcription!.id, url: attachment.url };
   });
 
   app.get('/storage/usage', { preHandler: [app.authenticate] }, async (req) => {

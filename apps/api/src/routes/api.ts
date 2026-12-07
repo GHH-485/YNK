@@ -1,10 +1,10 @@
 import { FastifyInstance } from 'fastify';
 import crypto from 'node:crypto';
 import { z } from 'zod';
-import { buildSchema, graphql } from 'graphql';
+import { buildSchema, graphql, parse as parseGql, validate, specifiedRules, NoSchemaIntrospectionCustomRule, Kind } from 'graphql';
 import { one, q } from '../db';
 import { badRequest, notFound, parse, uuidParam } from '../lib/http';
-import { requireScopeAccess, requireWorkspaceAccess, visibleSpaceIds } from '../lib/permissions';
+import { requireDocAccess, requireScopeAccess, requireTaskAccess, requireWorkspaceAccess, visibleSpaceIds } from '../lib/permissions';
 import { applyTaskPatch, createTask, fetchTask, listTasks } from '../lib/tasks';
 import { logActivity } from '../lib/activity';
 
@@ -41,7 +41,7 @@ export default async function apiRoutes(app: FastifyInstance) {
     );
   });
 
-  app.get('/forms/public/:slug', async (req) => {
+  app.get('/forms/public/:slug', { config: { rateLimit: { max: 60, timeWindow: '1 minute' } } }, async (req) => {
     const { slug } = req.params as { slug: string };
     const form = await one<any>(
       `SELECT f.id, f.name, f.description, f.schema, f.settings, f.active, w.name AS workspace_name
@@ -51,13 +51,13 @@ export default async function apiRoutes(app: FastifyInstance) {
     return form;
   });
 
-  app.post('/forms/public/:slug/submit', async (req) => {
+  app.post('/forms/public/:slug/submit', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } }, bodyLimit: 64 * 1024 }, async (req) => {
     const { slug } = req.params as { slug: string };
     const form = await one<any>('SELECT * FROM forms WHERE slug=$1 AND active', [slug]);
     if (!form) throw notFound('Form not found');
     const payload = parse(z.record(z.any()), req.body);
     const titleField = (form.schema?.fields ?? []).find((f: any) => f.mappedTo === 'title');
-    const title = String(payload[titleField?.key ?? 'title'] ?? `Form submission ${new Date().toISOString()}`);
+    const title = String(payload[titleField?.key ?? 'title'] ?? `Form submission ${new Date().toISOString()}`).slice(0, 300);
     const task = await createTask({
       workspaceId: form.workspace_id, listId: form.list_id,
       actorId: form.created_by ?? (await one<any>('SELECT owner_id FROM workspaces WHERE id=$1', [form.workspace_id]))?.owner_id,
@@ -248,6 +248,9 @@ export default async function apiRoutes(app: FastifyInstance) {
       }),
       req.body,
     );
+    const importList = await one<any>('SELECT space_id FROM lists WHERE id=$1', [body.listId]);
+    if (!importList) throw notFound('List not found');
+    await requireScopeAccess(req.user.sub, { workspaceId: body.workspaceId, listId: body.listId, spaceId: importList.space_id }, 'edit');
     const raw = body.data;
     const items: any[] =
       Array.isArray(raw) ? raw :
@@ -347,6 +350,19 @@ export default async function apiRoutes(app: FastifyInstance) {
       req.body,
     );
     await requireWorkspaceAccess(req.user.sub, body.workspaceId, 'edit');
+    if (body.entityType === 'task') {
+      const { task } = await requireTaskAccess(req.user.sub, Number(body.entityId), 'edit');
+      if (task.workspace_id !== body.workspaceId) throw notFound('Task not found');
+    } else if (body.entityType === 'doc') {
+      const { doc } = await requireDocAccess(req.user.sub, body.entityId, 'edit');
+      if (doc.workspace_id !== body.workspaceId) throw notFound('Document not found');
+    } else if (body.entityType === 'whiteboard') {
+      const board = await one<any>('SELECT workspace_id FROM whiteboards WHERE id::text=$1', [body.entityId]);
+      if (!board || board.workspace_id !== body.workspaceId) throw notFound('Whiteboard not found');
+    } else {
+      const form = await one<any>('SELECT workspace_id FROM forms WHERE id::text=$1', [body.entityId]);
+      if (!form || form.workspace_id !== body.workspaceId) throw notFound('Form not found');
+    }
     const token = crypto.randomBytes(24).toString('base64url');
     const row = await one<any>(
       `INSERT INTO share_links (workspace_id, entity_type, entity_id, token, permission, expires_at, created_by)
@@ -356,7 +372,7 @@ export default async function apiRoutes(app: FastifyInstance) {
     return { ...row, url: `/share/${token}` };
   });
 
-  app.get('/share/:token', async (req) => {
+  app.get('/share/:token', { config: { rateLimit: { max: 60, timeWindow: '1 minute' } } }, async (req) => {
     const { token } = req.params as { token: string };
     const link = await one<any>(
       `SELECT * FROM share_links WHERE token=$1 AND (expires_at IS NULL OR expires_at > now())`, [token],
@@ -396,7 +412,11 @@ export default async function apiRoutes(app: FastifyInstance) {
     );
     await requireWorkspaceAccess(req.user.sub, body.workspaceId, 'edit');
     const table = body.entityType === 'task' ? 'tasks' : body.entityType === 'doc' ? 'docs' : 'lists';
-    await q(`UPDATE ${table} SET deleted_at=NULL WHERE id=$1`, [body.entityId]);
+    const restored = await q(
+      `UPDATE ${table} SET deleted_at=NULL WHERE id::text=$1 AND workspace_id=$2 AND deleted_at IS NOT NULL RETURNING id`,
+      [body.entityId, body.workspaceId],
+    );
+    if (!restored.length) throw notFound('Item not found in this workspace\'s trash');
     await logActivity({
       workspaceId: body.workspaceId, entityType: body.entityType, entityId: body.entityId,
       actorId: req.user.sub, verb: `${body.entityType}.restored`,
@@ -437,12 +457,14 @@ export default async function apiRoutes(app: FastifyInstance) {
     workspace: async (args: any, ctx: any) => {
       const ws = await one<any>(
         `SELECT w.* FROM workspaces w JOIN workspace_members m ON m.workspace_id=w.id
-         WHERE m.user_id=$1 AND ($2::text IS NULL OR w.slug=$2) ORDER BY w.created_at LIMIT 1`,
+         WHERE m.user_id=$1 AND m.status='active' AND ($2::text IS NULL OR w.slug=$2) ORDER BY w.created_at LIMIT 1`,
         [ctx.user.sub, args.slug ?? null],
       );
       if (!ws) return null;
       await requireWorkspaceAccess(ctx.user.sub, ws.id, 'view');
-      const spaces = await q<any>('SELECT id,name,key FROM spaces WHERE workspace_id=$1 AND deleted_at IS NULL', [ws.id]);
+      // Private spaces are hidden from people who are not in them.
+      const visible = await visibleSpaceIds(ctx.user.sub, ws.id);
+      const spaces = await q<any>('SELECT id,name,key FROM spaces WHERE workspace_id=$1 AND deleted_at IS NULL AND id = ANY($2::uuid[])', [ws.id, visible]);
       return {
         id: ws.id, name: ws.name, slug: ws.slug,
         spaces: await Promise.all(spaces.map(async (s) => ({
@@ -453,34 +475,35 @@ export default async function apiRoutes(app: FastifyInstance) {
           ),
         }))),
         tasks: async (a: any) => {
-          const rows = await listTasks({ workspaceId: ws.id, includeSubtasks: true, limit: a.limit ?? 100 });
-          return rows.map(shapeTask);
+          const rows = await listTasks({ workspaceId: ws.id, includeSubtasks: true, limit: Math.min(Math.max(Number(a.limit ?? 100), 1), 500) });
+          return rows.filter((t: any) => visible.includes(t.space_id)).map(shapeTask);
         },
       };
     },
     task: async (args: any, ctx: any) => {
+      await requireTaskAccess(ctx.user.sub, Number(args.id), 'view');
       const t = await fetchTask(Number(args.id));
-      if (!t) return null;
-      await requireWorkspaceAccess(ctx.user.sub, t.workspace_id, 'view');
-      return shapeTask(t);
+      return t ? shapeTask(t) : null;
     },
     search: async (args: any, ctx: any) => {
       const ws = await one<any>(
-        `SELECT workspace_id FROM workspace_members WHERE user_id=$1 LIMIT 1`, [ctx.user.sub],
+        `SELECT workspace_id FROM workspace_members WHERE user_id=$1 AND status='active' ORDER BY (role='owner') DESC LIMIT 1`, [ctx.user.sub],
       );
       if (!ws) return [];
-      const rows = await listTasks({ workspaceId: ws.workspace_id, search: args.term, limit: 20 });
-      return rows.map(shapeTask);
+      const visible = await visibleSpaceIds(ctx.user.sub, ws.workspace_id);
+      const rows = await listTasks({ workspaceId: ws.workspace_id, search: String(args.term).slice(0, 200), limit: 50 });
+      return rows.filter((t: any) => visible.includes(t.space_id)).slice(0, 20).map(shapeTask);
     },
     updateTaskStatus: async (args: any, ctx: any) => {
-      const t = await fetchTask(Number(args.id));
-      if (!t) return null;
+      const { task: t } = await requireTaskAccess(ctx.user.sub, Number(args.id), 'edit');
       await applyTaskPatch({ taskId: Number(args.id), workspaceId: t.workspace_id, actorId: ctx.user.sub, patch: { status_id: args.statusId } });
       return shapeTask(await fetchTask(Number(args.id)));
     },
     createTask: async (args: any, ctx: any) => {
-      const list = await one<any>('SELECT workspace_id FROM lists WHERE id=$1', [args.listId]);
+      const list = await one<any>('SELECT workspace_id, space_id FROM lists WHERE id=$1', [args.listId]);
       if (!list) return null;
+      await requireScopeAccess(ctx.user.sub, { workspaceId: list.workspace_id, listId: args.listId, spaceId: list.space_id }, 'edit');
+      if (String(args.title).length > 500) throw badRequest('Title is too long');
       const task = await createTask({
         workspaceId: list.workspace_id, listId: args.listId, actorId: ctx.user.sub,
         fields: { title: args.title },
@@ -504,8 +527,34 @@ export default async function apiRoutes(app: FastifyInstance) {
     };
   }
 
-  app.post('/graphql', { preHandler: [app.authenticate] }, async (req) => {
+  app.post('/graphql', { config: { rateLimit: { max: 120, timeWindow: '1 minute' } }, preHandler: [app.authenticate] }, async (req) => {
     const body = parse(z.object({ query: z.string(), variables: z.record(z.any()).optional(), operationName: z.string().optional() }), req.body);
+    // Reject abusive queries before executing anything.
+    if (body.query.length > 20_000) throw badRequest('Query too large');
+    let doc;
+    try { doc = parseGql(body.query); } catch (err) { return { errors: [{ message: (err as Error).message }] }; }
+    const depthOf = (node: any, d = 0): number => {
+      if (!node?.selectionSet) return d;
+      return Math.max(...node.selectionSet.selections.map((sel: any) =>
+        sel.kind === Kind.FIELD ? depthOf(sel, d + 1) : depthOf(sel, d)), d);
+    };
+    let fieldCount = 0;
+    const countFields = (node: any): void => {
+      for (const sel of node?.selectionSet?.selections ?? []) {
+        if (sel.kind === Kind.FIELD) fieldCount += 1;
+        countFields(sel);
+      }
+    };
+    for (const def of doc.definitions) {
+      if (def.kind === Kind.OPERATION_DEFINITION || def.kind === Kind.FRAGMENT_DEFINITION) {
+        if (depthOf(def) > 7) throw badRequest('Query is nested too deeply');
+        countFields(def);
+      }
+    }
+    if (fieldCount > 150) throw badRequest('Query asks for too many fields');
+    const rules = process.env.NODE_ENV === 'production' ? [...specifiedRules, NoSchemaIntrospectionCustomRule] : specifiedRules;
+    const problems = validate(schema, doc, rules);
+    if (problems.length) return { errors: problems.map((e) => ({ message: e.message })) };
     const result = await graphql({
       schema, source: body.query, rootValue: root,
       variableValues: body.variables ?? {},

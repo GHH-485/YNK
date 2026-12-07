@@ -59,7 +59,7 @@ export function Avatar({
       }}
       title={label}
     >
-      {src ? <img src={src} alt={label} className="h-full w-full object-cover" /> : initials(label)}
+      {src && /^(https:\/\/|\/storage\/|data:image\/(png|jpeg|gif|webp);)/i.test(src) ? <img src={src} alt={label} referrerPolicy="no-referrer" className="h-full w-full object-cover" /> : initials(label)}
     </span>
   );
 }
