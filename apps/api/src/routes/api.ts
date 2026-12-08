@@ -302,12 +302,12 @@ export default async function apiRoutes(app: FastifyInstance) {
   // ── Universal search (Cmd+K) ──────────────────────────────────────────────
   app.get('/search', { preHandler: [app.authenticate] }, async (req) => {
     const { workspaceId, q: term } = req.query as { workspaceId: string; q: string };
-    await requireWorkspaceAccess(req.user.sub, workspaceId, 'view');
+    const { role } = await requireWorkspaceAccess(req.user.sub, workspaceId, 'view');
     if (!term?.trim()) return { tasks: [], docs: [], people: [], channels: [] };
     const spaces = await visibleSpaceIds(req.user.sub, workspaceId);
     const like = `%${term}%`;
     const [tasks, docs, people, channels] = await Promise.all([
-      q(
+      q<{ id: number }>(
         `SELECT t.id, t.custom_id, t.title, t.due_date, t.status_id, s.name AS status_name, s.color AS status_color,
                 l.name AS list_name, sp.name AS space_name
          FROM tasks t JOIN lists l ON l.id=t.primary_list_id JOIN spaces sp ON sp.id=l.space_id
@@ -317,24 +317,36 @@ export default async function apiRoutes(app: FastifyInstance) {
          ORDER BY ts_rank(t.search, plainto_tsquery('simple',$4)) DESC, t.updated_at DESC LIMIT 12`,
         [workspaceId, spaces, like, term],
       ),
-      q(
+      role === 'guest' ? [] : q(
         `SELECT id, title, icon, verified, updated_at FROM docs
          WHERE workspace_id=$1 AND deleted_at IS NULL AND (title ILIKE $2 OR content_text ILIKE $2)
+           AND (space_id IS NULL OR space_id=ANY($3::uuid[]))
          ORDER BY updated_at DESC LIMIT 8`,
-        [workspaceId, like],
+        [workspaceId, like, spaces],
       ),
-      q(
+      (role === 'owner' || role === 'admin') ? q(
         `SELECT u.id, u.name, u.email, u.avatar_url FROM users u
          JOIN workspace_members m ON m.user_id=u.id
-         WHERE m.workspace_id=$1 AND (u.name ILIKE $2 OR u.email ILIKE $2) LIMIT 6`,
+         WHERE m.workspace_id=$1 AND m.status='active' AND u.deleted_at IS NULL AND (u.name ILIKE $2 OR u.email ILIKE $2) LIMIT 6`,
         [workspaceId, like],
-      ),
-      q(
-        `SELECT id, name, kind FROM channels WHERE workspace_id=$1 AND name ILIKE $2 LIMIT 6`,
-        [workspaceId, like],
+      ) : [],
+      role === 'guest' ? [] : q(
+        `SELECT c.id, c.name, c.kind FROM channels c WHERE c.workspace_id=$1 AND c.name ILIKE $2
+           AND ((NOT c.is_private AND c.kind NOT IN ('dm','group_dm')) OR EXISTS
+             (SELECT 1 FROM channel_members m WHERE m.channel_id=c.id AND m.user_id=$3)) LIMIT 6`,
+        [workspaceId, like, req.user.sub],
       ),
     ]);
-    return { tasks, docs, people, channels };
+    const visibleTasks = await Promise.all(tasks.map(async (task) => {
+      try {
+        await requireTaskAccess(req.user.sub, Number(task.id), 'view');
+        return task;
+      } catch (error) {
+        if ([403, 404].includes((error as { statusCode?: number }).statusCode ?? 0)) return null;
+        throw error;
+      }
+    }));
+    return { tasks: visibleTasks.filter(Boolean), docs, people, channels };
   });
 
   // ── Share links ───────────────────────────────────────────────────────────

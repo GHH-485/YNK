@@ -2,7 +2,7 @@ import { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { one, q, tx } from '../db';
 import { badRequest, notFound, parse, uuidParam } from '../lib/http';
-import { requireDocAccess, requireScopeAccess, requireTaskAccess, requireWorkspaceAccess, visibleSpaceIds } from '../lib/permissions';
+import { requireCompanyAdmin, requireDocAccess, requireScopeAccess, requireTaskAccess, requireWorkspaceAccess, visibleSpaceIds } from '../lib/permissions';
 import { env } from '../env';
 import {
   answerWithRag, chat, getAiConfig, indexEntity, parseJsonLoose, ragSearch,
@@ -40,7 +40,7 @@ export default async function aiRoutes(app: FastifyInstance) {
     const whisper = await whisperHealth();
     let config = null;
     if (workspaceId) {
-      await requireWorkspaceAccess(req.user.sub, workspaceId, 'view');
+      await requireWorkspaceAccess(req.user.sub, workspaceId, 'edit');
       const c = await getAiConfig(workspaceId);
       config = { provider: c.provider, chatModel: c.chatModel, embedModel: c.embedModel, baseUrl: c.baseUrl };
     }
@@ -55,7 +55,7 @@ export default async function aiRoutes(app: FastifyInstance) {
       }),
       req.body,
     );
-    await requireWorkspaceAccess(req.user.sub, body.workspaceId, 'view');
+    await requireWorkspaceAccess(req.user.sub, body.workspaceId, 'edit');
     let threadId = body.threadId;
     // Conversation history comes from OUR database, never from the request: a client
     // that could send its own "assistant" turns could use them to talk the model out of its rules.
@@ -90,7 +90,7 @@ export default async function aiRoutes(app: FastifyInstance) {
 
   app.get('/ai/threads', { preHandler: [app.authenticate] }, async (req) => {
     const { workspaceId } = req.query as { workspaceId: string };
-    await requireWorkspaceAccess(req.user.sub, workspaceId, 'view');
+    await requireWorkspaceAccess(req.user.sub, workspaceId, 'edit');
     return q(
       `SELECT t.*, (SELECT count(*) FROM ai_messages m WHERE m.thread_id=t.id) AS message_count
        FROM ai_threads t WHERE t.workspace_id=$1 AND t.user_id=$2 ORDER BY t.created_at DESC LIMIT 50`,
@@ -102,6 +102,7 @@ export default async function aiRoutes(app: FastifyInstance) {
     const id = uuidParam((req.params as any).id);
     const thread = await one<any>('SELECT * FROM ai_threads WHERE id=$1 AND user_id=$2', [id, req.user.sub]);
     if (!thread) throw notFound();
+    await requireWorkspaceAccess(req.user.sub, thread.workspace_id, 'edit');
     return {
       thread,
       messages: await q("SELECT * FROM ai_messages WHERE thread_id=$1 ORDER BY created_at, (role='assistant')", [id]),
@@ -117,7 +118,7 @@ export default async function aiRoutes(app: FastifyInstance) {
       }),
       req.body,
     );
-    await requireWorkspaceAccess(req.user.sub, body.workspaceId, 'view');
+    await requireWorkspaceAccess(req.user.sub, body.workspaceId, 'edit');
     const config = await getAiConfig(body.workspaceId);
     const output = await chat(
       config,
@@ -169,14 +170,14 @@ export default async function aiRoutes(app: FastifyInstance) {
       z.object({ workspaceId: z.string().uuid(), query: z.string().min(1).max(1000), limit: z.number().min(1).max(30).optional() }),
       req.body,
     );
-    await requireWorkspaceAccess(req.user.sub, body.workspaceId, 'view');
+    await requireWorkspaceAccess(req.user.sub, body.workspaceId, 'edit');
     return { results: await ragSearch(body.workspaceId, body.query, body.limit ?? 10, req.user.sub) };
   });
 
   // ── Autopilot agents ─────────────────────────────────────────────────────
   app.get('/ai/agents', { preHandler: [app.authenticate] }, async (req) => {
     const { workspaceId } = req.query as { workspaceId: string };
-    await requireWorkspaceAccess(req.user.sub, workspaceId, 'view');
+    await requireCompanyAdmin(req.user.sub, workspaceId);
     return q('SELECT * FROM ai_agents WHERE workspace_id=$1 ORDER BY created_at DESC', [workspaceId]);
   });
 
@@ -191,7 +192,7 @@ export default async function aiRoutes(app: FastifyInstance) {
       }),
       req.body,
     );
-    await requireWorkspaceAccess(req.user.sub, body.workspaceId, 'edit');
+    await requireCompanyAdmin(req.user.sub, body.workspaceId);
     return one(
       `INSERT INTO ai_agents (workspace_id, scope_type, scope_id, name, kind, instructions, model, tools, created_by)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
@@ -207,7 +208,7 @@ export default async function aiRoutes(app: FastifyInstance) {
     const id = uuidParam((req.params as any).id);
     const agent = await one<any>('SELECT * FROM ai_agents WHERE id=$1', [id]);
     if (!agent) throw notFound();
-    await requireWorkspaceAccess(req.user.sub, agent.workspace_id, 'edit');
+    await requireCompanyAdmin(req.user.sub, agent.workspace_id);
     const body = parse(z.object({ taskId: z.coerce.number().optional(), text: z.string().max(20_000).optional() }), req.body ?? {});
     const config = await getAiConfig(agent.workspace_id);
     let context = body.text ?? '';
@@ -231,7 +232,7 @@ export default async function aiRoutes(app: FastifyInstance) {
     const id = uuidParam((req.params as any).id);
     const agent = await one<any>('SELECT workspace_id FROM ai_agents WHERE id=$1', [id]);
     if (!agent) throw notFound();
-    await requireWorkspaceAccess(req.user.sub, agent.workspace_id, 'view');
+    await requireCompanyAdmin(req.user.sub, agent.workspace_id);
     return q('SELECT * FROM ai_agent_runs WHERE agent_id=$1 ORDER BY created_at DESC LIMIT 50', [id]);
   });
 
@@ -245,7 +246,7 @@ export default async function aiRoutes(app: FastifyInstance) {
       }),
       req.body,
     );
-    await requireWorkspaceAccess(req.user.sub, body.workspaceId, 'view');
+    await requireWorkspaceAccess(req.user.sub, body.workspaceId, 'edit');
     const transcription = await one<any>(
       `INSERT INTO transcriptions (workspace_id, entity_type, entity_id, language, status)
        VALUES ($1,$2,$3,$4,'queued') RETURNING *`,
@@ -259,13 +260,13 @@ export default async function aiRoutes(app: FastifyInstance) {
     const id = uuidParam((req.params as any).id);
     const row = await one<any>('SELECT * FROM transcriptions WHERE id=$1', [id]);
     if (!row) throw notFound();
-    await requireWorkspaceAccess(req.user.sub, row.workspace_id, 'view');
+    await requireWorkspaceAccess(req.user.sub, row.workspace_id, 'edit');
     return row;
   });
 
   app.post('/ai/exec-summary', { preHandler: [app.authenticate] }, async (req) => {
     const body = parse(z.object({ workspaceId: z.string().uuid(), spaceId: z.string().uuid().optional() }), req.body);
-    await requireWorkspaceAccess(req.user.sub, body.workspaceId, 'view');
+    await requireWorkspaceAccess(req.user.sub, body.workspaceId, 'edit');
     const visible = await visibleSpaceIds(req.user.sub, body.workspaceId);
     const tasks = await q<any>(
       `SELECT t.title, t.priority, t.due_date, s.name AS status, u.name AS assignee
@@ -294,7 +295,7 @@ export default async function aiRoutes(app: FastifyInstance) {
   // ── Workspace AI provider settings ───────────────────────────────────────
   app.get('/ai/settings', { preHandler: [app.authenticate] }, async (req) => {
     const { workspaceId } = req.query as { workspaceId: string };
-    await requireWorkspaceAccess(req.user.sub, workspaceId, 'full');
+    await requireCompanyAdmin(req.user.sub, workspaceId);
     const rows = await q<any>(
       `SELECT provider, base_url, chat_model, embed_model, is_default, (api_key_enc IS NOT NULL) AS has_key, api_key_enc
        FROM ai_credentials WHERE workspace_id=$1`, [workspaceId],
@@ -312,7 +313,7 @@ export default async function aiRoutes(app: FastifyInstance) {
       }),
       req.body,
     );
-    await requireWorkspaceAccess(req.user.sub, body.workspaceId, 'full');
+    await requireCompanyAdmin(req.user.sub, body.workspaceId);
     await q('UPDATE ai_credentials SET is_default=false WHERE workspace_id=$1', [body.workspaceId]);
     await q(
       `INSERT INTO ai_credentials (workspace_id, provider, api_key_enc, base_url, chat_model, embed_model, is_default)
@@ -331,7 +332,7 @@ export default async function aiRoutes(app: FastifyInstance) {
 
   app.post('/ai/reindex', { preHandler: [app.authenticate] }, async (req) => {
     const body = parse(z.object({ workspaceId: z.string().uuid() }), req.body);
-    await requireWorkspaceAccess(req.user.sub, body.workspaceId, 'full');
+    await requireCompanyAdmin(req.user.sub, body.workspaceId);
     const tasks = await q<any>('SELECT id, title, description_text FROM tasks WHERE workspace_id=$1 AND deleted_at IS NULL', [body.workspaceId]);
     const docs = await q<any>('SELECT id, title, content_text FROM docs WHERE workspace_id=$1 AND deleted_at IS NULL', [body.workspaceId]);
     let count = 0;
@@ -371,7 +372,7 @@ export default async function aiRoutes(app: FastifyInstance) {
   app.post('/ai/index/:entityType/:entityId', { preHandler: [app.authenticate] }, async (req) => {
     const { entityType, entityId } = req.params as Record<string, string>;
     const { workspaceId } = req.query as { workspaceId: string };
-    await requireWorkspaceAccess(req.user.sub, workspaceId, 'edit');
+    await requireCompanyAdmin(req.user.sub, workspaceId);
     let text = '';
     if (entityType === 'task') {
       const { task: t } = await requireTaskAccess(req.user.sub, Number(entityId), 'edit');

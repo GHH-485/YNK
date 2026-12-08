@@ -35,10 +35,26 @@ export function WhiteboardPage() {
   const [stickies, setStickies] = useState<Sticky[]>([]);
   const [strokes, setStrokes] = useState<Array<{ color: string; width: number; points: Array<[number, number]> }>>([]);
   const [saved, setSaved] = useState(true);
+  const [boardError, setBoardError] = useState('');
+  const [creatingBoard, setCreatingBoard] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const drawing = useRef(false);
   const current = useRef<Array<[number, number]>>([]);
   const dragRef = useRef<{ id: string; dx: number; dy: number } | null>(null);
+
+  const createBoard = async () => {
+    const title = window.prompt('Name your whiteboard')?.trim();
+    if (!title || creatingBoard) return;
+    setCreatingBoard(true);
+    setBoardError('');
+    try {
+      const created = await api.whiteboards.create(title);
+      setBoards((current) => [created, ...current]);
+      setBoard(created);
+    } catch (error) {
+      setBoardError(error instanceof Error ? error.message : 'Could not create whiteboard.');
+    } finally { setCreatingBoard(false); }
+  };
 
   useEffect(() => {
     api.whiteboards.list().then((list) => {
@@ -199,11 +215,8 @@ export function WhiteboardPage() {
           <IconButton
             icon={Plus}
             label="New board"
-            onClick={async () => {
-              const created = await api.whiteboards.create('Untitled board');
-              setBoards((b) => [created, ...b]);
-              setBoard(created);
-            }}
+            onClick={createBoard}
+            disabled={creatingBoard}
           />
         </div>
         {boards.map((b) => (
@@ -223,8 +236,18 @@ export function WhiteboardPage() {
       </aside>
 
       <div className="relative flex min-w-0 flex-1 flex-col">
-        <div className="flex h-11 shrink-0 flex-wrap items-center gap-1.5 border-b border-line px-2.5">
+        <div className="flex shrink-0 items-center gap-2 border-b border-line p-2 md:hidden">
+          <select aria-label="Whiteboard" className="input min-w-0 flex-1" value={board?.id ?? ''}
+            onChange={(event) => setBoard(boards.find((item) => item.id === event.target.value) ?? null)}>
+            <option value="" disabled>{boards.length ? 'Select board' : 'No whiteboards'}</option>
+            {boards.map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}
+          </select>
+          <IconButton icon={Plus} label="New board" className="h-11 w-11" disabled={creatingBoard} onClick={createBoard} />
+        </div>
+        {boardError && <p role="alert" className="px-3 py-1 text-xs text-danger">{boardError}</p>}
+        <div className="flex min-h-11 shrink-0 flex-wrap items-center gap-1.5 border-b border-line px-2.5 py-1">
           <input
+            aria-label="Board title"
             value={board?.title ?? ''}
             onChange={(e) => setBoard((b) => (b ? { ...b, title: e.target.value } : b))}
             onBlur={() => board && api.whiteboards.update(board.id, { title: board.title })}

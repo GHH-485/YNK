@@ -52,7 +52,7 @@ export function WorkspacePage({ scope }: { scope: 'list' | 'space' | 'folder' | 
   const folder = tree?.spaces.flatMap((s) => s.folders).find((f) => f.id === scopeId);
   const newListOpen = scope === 'space' && !!space && searchParams.get('new') === 'list';
   const listSpace = space ?? tree?.spaces[0];
-  const canEdit = !!workspace && (workspace.role !== 'guest' || space?.space_perm === 'edit' || space?.space_perm === 'full');
+  const canEdit = !!workspace && workspace.role !== 'guest';
   const statuses = (list?.statuses?.length ? list.statuses : space?.lists[0]?.statuses) ?? FALLBACK_STATUSES;
 
   const query = useMemo(

@@ -14,7 +14,7 @@ import {
 import { api, isDemo } from '../lib/api';
 import { useTree } from '../lib/queries';
 import { useApp } from '../store/app';
-import { Button, EmptyState, IconButton, Menu, MenuItem, SearchInput, Spinner, Tooltip } from '../components/ui';
+import { Button, EmptyState, IconButton, Menu, MenuItem, Modal, SearchInput, Spinner, Tooltip } from '../components/ui';
 import { cn, download, relTime } from '../lib/utils';
 import type { Doc } from '../lib/types';
 
@@ -286,7 +286,7 @@ function Editor({ doc, onSaved }: { doc: Doc; onSaved: () => void }) {
 
 export function DocsPage() {
   const { id } = useParams();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const { data: tree, refetch } = useTree();
   const openTask = useApp((s) => s.openTask);
@@ -294,6 +294,17 @@ export function DocsPage() {
   const [loading, setLoading] = useState(false);
   const [query, setQuery] = useState('');
   const [sidebar, setSidebar] = useState(true);
+  const [title, setTitle] = useState('');
+  const [creating, setCreating] = useState(false);
+  const [createError, setCreateError] = useState('');
+  const showCreate = () => {
+    setTitle('');
+    setCreateError('');
+    setSearchParams({ new: '1' });
+  };
+  const closeCreate = () => {
+    if (!creating) setSearchParams({}, { replace: true });
+  };
 
   const docs = tree?.docs ?? [];
   const filtered = query ? docs.filter((d) => d.title.toLowerCase().includes(query.toLowerCase())) : docs;
@@ -305,28 +316,39 @@ export function DocsPage() {
     api.docs.get(activeId).then((d) => setDoc(d)).catch(() => setDoc(null)).finally(() => setLoading(false));
   }, [activeId]);
 
-  useEffect(() => {
-    if (searchParams.get('new') === '1') {
-      api.docs.create('Untitled page').then((created) => {
-        refetch();
-        navigate(`/docs/${created.id}`);
-      });
-    }
-  }, [searchParams]);
-
   return (
     <div className="flex h-full">
+      <Modal open={searchParams.get('new') === '1'} onClose={closeCreate} width="max-w-sm">
+        <form className="space-y-3 p-4" onSubmit={async (event) => {
+          event.preventDefault();
+          if (!title.trim() || creating) return;
+          setCreating(true);
+          setCreateError('');
+          try {
+            const created = await api.docs.create(title.trim());
+            await refetch();
+            navigate(`/docs/${created.id}`, { replace: true });
+          } catch (error) {
+            setCreateError(error instanceof Error ? error.message : 'Could not create page.');
+          } finally { setCreating(false); }
+        }}>
+          <label className="block text-sm">Page title
+            <input className="input mt-1" value={title} onChange={(event) => setTitle(event.target.value)} required autoFocus />
+          </label>
+          {createError && <p role="alert" className="text-xs text-danger">{createError}</p>}
+          <div className="flex justify-end gap-2">
+            <Button type="button" onClick={closeCreate} disabled={creating}>Cancel</Button>
+            <Button type="submit" variant="primary" disabled={!title.trim()} loading={creating}>Create page</Button>
+          </div>
+        </form>
+      </Modal>
       <aside className={cn('w-[230px] shrink-0 border-r border-line bg-surface/50 p-2', sidebar ? 'block' : 'hidden', 'md:block')}>
         <div className="mb-2 flex items-center gap-1">
           <SearchInput value={query} onChange={setQuery} placeholder="Find a page…" className="flex-1" />
           <IconButton
             icon={Plus}
             label="New page"
-            onClick={async () => {
-              const created = await api.docs.create('Untitled page');
-              refetch();
-              navigate(`/docs/${created.id}`);
-            }}
+            onClick={showCreate}
           />
         </div>
         <p className="px-1 pb-1 text-2xs font-semibold uppercase tracking-wider text-faint">Workspace wiki</p>
@@ -354,7 +376,7 @@ export function DocsPage() {
             icon={FileText}
             title="No page selected"
             description="Create a doc to start your workspace wiki. Verified pages become trusted answers for YNK Brain."
-            action={<Button variant="primary" onClick={async () => { const d = await api.docs.create('Untitled page'); refetch(); navigate(`/docs/${d.id}`); }}><Plus size={13} /> New page</Button>}
+            action={<Button variant="primary" onClick={showCreate}><Plus size={13} /> New page</Button>}
           />
         )}
       </div>

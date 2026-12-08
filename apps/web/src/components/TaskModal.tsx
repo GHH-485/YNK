@@ -79,18 +79,18 @@ export function TaskModal() {
   }, [task?.id]);
 
   useEffect(() => {
-    if (!taskId) return;
+    if (!taskId || !task || task.canEdit === false) return;
     api.time.active().then(setTimer).catch(() => undefined);
-  }, [taskId]);
+  }, [taskId, task?.id, task?.canEdit]);
 
   useEffect(() => {
     api.tags().then(setTags).catch(() => setTags([]));
   }, []);
 
   useEffect(() => {
-    if (!taskId) return;
+    if (!taskId || !task || task.canEdit === false) return;
     api.time.taskEntries(taskId).then(setTimeEntries).catch(() => setTimeEntries([]));
-  }, [taskId, timer]);
+  }, [taskId, task?.id, task?.canEdit, timer]);
 
   useEffect(() => {
     if (!savedFlash) return;

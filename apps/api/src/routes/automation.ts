@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import { z } from 'zod';
 import { one, q } from '../db';
 import { badRequest, notFound, parse, uuidParam } from '../lib/http';
-import { requireTaskAccess, requireWorkspaceAccess } from '../lib/permissions';
+import { requireCompanyAdmin, requireTaskAccess } from '../lib/permissions';
 import { assertPublicHttpUrl } from '../lib/security';
 import { canonicalEvent, runAutomation } from '../lib/automation';
 import { sha256 } from '../lib/auth';
@@ -30,7 +30,7 @@ function verifyGitSignature(req: any, secret: string): boolean {
 export default async function automationRoutes(app: FastifyInstance) {
   app.get('/automations', { preHandler: [app.authenticate] }, async (req) => {
     const { workspaceId } = req.query as { workspaceId: string };
-    await requireWorkspaceAccess(req.user.sub, workspaceId, 'view');
+    await requireCompanyAdmin(req.user.sub, workspaceId);
     return q(
       `SELECT a.*, u.name AS created_by_name,
               (SELECT count(*) FROM automation_runs r WHERE r.automation_id=a.id) AS total_runs
@@ -51,7 +51,7 @@ export default async function automationRoutes(app: FastifyInstance) {
       }),
       req.body,
     );
-    await requireWorkspaceAccess(req.user.sub, body.workspaceId, 'edit');
+    await requireCompanyAdmin(req.user.sub, body.workspaceId);
     return one(
       `INSERT INTO automations (workspace_id, scope_type, scope_id, name, trigger, conditions, actions, created_by)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
@@ -67,7 +67,7 @@ export default async function automationRoutes(app: FastifyInstance) {
     const id = uuidParam((req.params as any).id);
     const automation = await one<any>('SELECT * FROM automations WHERE id=$1', [id]);
     if (!automation) throw notFound();
-    await requireWorkspaceAccess(req.user.sub, automation.workspace_id, 'edit');
+    await requireCompanyAdmin(req.user.sub, automation.workspace_id);
     const body = parse(
       z.object({
         name: z.string().optional(), enabled: z.boolean().optional(),
@@ -93,7 +93,7 @@ export default async function automationRoutes(app: FastifyInstance) {
     const id = uuidParam((req.params as any).id);
     const automation = await one<any>('SELECT workspace_id FROM automations WHERE id=$1', [id]);
     if (!automation) throw notFound();
-    await requireWorkspaceAccess(req.user.sub, automation.workspace_id, 'full');
+    await requireCompanyAdmin(req.user.sub, automation.workspace_id);
     await q('DELETE FROM automations WHERE id=$1', [id]);
     return { ok: true };
   });
@@ -102,7 +102,7 @@ export default async function automationRoutes(app: FastifyInstance) {
     const id = uuidParam((req.params as any).id);
     const automation = await one<any>('SELECT workspace_id FROM automations WHERE id=$1', [id]);
     if (!automation) throw notFound();
-    await requireWorkspaceAccess(req.user.sub, automation.workspace_id, 'view');
+    await requireCompanyAdmin(req.user.sub, automation.workspace_id);
     return q('SELECT * FROM automation_runs WHERE automation_id=$1 ORDER BY created_at DESC LIMIT 100', [id]);
   });
 
@@ -110,7 +110,7 @@ export default async function automationRoutes(app: FastifyInstance) {
     const id = uuidParam((req.params as any).id);
     const automation = await one<any>('SELECT * FROM automations WHERE id=$1', [id]);
     if (!automation) throw notFound();
-    await requireWorkspaceAccess(req.user.sub, automation.workspace_id, 'edit');
+    await requireCompanyAdmin(req.user.sub, automation.workspace_id);
     const body = parse(z.object({ taskId: z.coerce.number() }), req.body);
     const task = await one<any>(
       `SELECT t.*, s.name AS status_name, s.bucket AS status_bucket,
@@ -128,7 +128,7 @@ export default async function automationRoutes(app: FastifyInstance) {
   // ── Outbound webhooks ─────────────────────────────────────────────────────
   app.get('/webhooks', { preHandler: [app.authenticate] }, async (req) => {
     const { workspaceId } = req.query as { workspaceId: string };
-    await requireWorkspaceAccess(req.user.sub, workspaceId, 'full');
+    await requireCompanyAdmin(req.user.sub, workspaceId);
     return q('SELECT id, workspace_id, name, url, events, active, last_status, last_fired_at, created_at FROM webhooks WHERE workspace_id=$1 ORDER BY created_at DESC', [workspaceId]);
   });
 
@@ -137,7 +137,7 @@ export default async function automationRoutes(app: FastifyInstance) {
       z.object({ workspaceId: z.string().uuid(), name: z.string(), url: z.string().url(), events: z.array(z.string()).optional() }),
       req.body,
     );
-    await requireWorkspaceAccess(req.user.sub, body.workspaceId, 'full');
+    await requireCompanyAdmin(req.user.sub, body.workspaceId);
     await assertPublicHttpUrl(body.url);
     const secret = crypto.randomBytes(24).toString('hex');
     return one(
@@ -148,7 +148,7 @@ export default async function automationRoutes(app: FastifyInstance) {
 
   app.delete('/webhooks/:id', { preHandler: [app.authenticate] }, async (req) => {
     const id = uuidParam((req.params as any).id);
-    await requireWorkspaceAccess(req.user.sub, (await one<any>('SELECT workspace_id FROM webhooks WHERE id=$1', [id]))?.workspace_id, 'full');
+    await requireCompanyAdmin(req.user.sub, (await one<any>('SELECT workspace_id FROM webhooks WHERE id=$1', [id]))?.workspace_id);
     await q('DELETE FROM webhooks WHERE id=$1', [id]);
     return { ok: true };
   });
@@ -156,7 +156,7 @@ export default async function automationRoutes(app: FastifyInstance) {
   // ── API keys ──────────────────────────────────────────────────────────────
   app.get('/api-keys', { preHandler: [app.authenticate] }, async (req) => {
     const { workspaceId } = req.query as { workspaceId: string };
-    await requireWorkspaceAccess(req.user.sub, workspaceId, 'edit');
+    await requireCompanyAdmin(req.user.sub, workspaceId);
     return q(
       `SELECT id, name, prefix, scopes, last_used_at, expires_at, revoked_at, created_at
        FROM api_keys WHERE workspace_id=$1 ORDER BY created_at DESC`, [workspaceId],
@@ -168,7 +168,7 @@ export default async function automationRoutes(app: FastifyInstance) {
       z.object({ workspaceId: z.string().uuid(), name: z.string(), scopes: z.array(z.string()).optional() }),
       req.body,
     );
-    await requireWorkspaceAccess(req.user.sub, body.workspaceId, 'edit');
+    await requireCompanyAdmin(req.user.sub, body.workspaceId);
     const raw = `ynk_${crypto.randomBytes(24).toString('base64url')}`;
     const prefix = raw.slice(0, 12);
     await q(
@@ -183,7 +183,7 @@ export default async function automationRoutes(app: FastifyInstance) {
     const id = uuidParam((req.params as any).id);
     const key = await one<any>('SELECT workspace_id FROM api_keys WHERE id=$1', [id]);
     if (!key) throw notFound();
-    await requireWorkspaceAccess(req.user.sub, key.workspace_id, 'edit');
+    await requireCompanyAdmin(req.user.sub, key.workspace_id);
     await q('UPDATE api_keys SET revoked_at=now() WHERE id=$1', [id]);
     return { ok: true };
   });
@@ -197,7 +197,7 @@ export default async function automationRoutes(app: FastifyInstance) {
       }),
       req.body,
     );
-    await requireWorkspaceAccess(req.user.sub, body.workspaceId, 'full');
+    await requireCompanyAdmin(req.user.sub, body.workspaceId);
     const secret = crypto.randomBytes(24).toString('hex');
     const row = await one<any>(
       `INSERT INTO git_integrations (workspace_id, provider, repository, webhook_secret)
@@ -280,7 +280,7 @@ export default async function automationRoutes(app: FastifyInstance) {
   // ── Audit log ─────────────────────────────────────────────────────────────
   app.get('/audit-logs', { preHandler: [app.authenticate] }, async (req) => {
     const { workspaceId, limit } = req.query as Record<string, string>;
-    await requireWorkspaceAccess(req.user.sub, workspaceId, 'full');
+    await requireCompanyAdmin(req.user.sub, workspaceId);
     return q(
       `SELECT a.*, u.name AS actor_name FROM audit_logs a LEFT JOIN users u ON u.id=a.actor_id
        WHERE a.workspace_id=$1 ORDER BY a.created_at DESC LIMIT $2`,

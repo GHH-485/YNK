@@ -7,7 +7,8 @@ import {
 import { cn } from '../lib/utils';
 import { api } from '../lib/api';
 import { useApp } from '../store/app';
-import { useMembers, useTree } from '../lib/queries';
+import { useTree, useWorkspace } from '../lib/queries';
+import { isStaff } from '../lib/access';
 import type { SearchResults } from '../lib/types';
 import { Avatar, Kbd } from './ui';
 
@@ -26,7 +27,8 @@ export function CommandPalette() {
   const openTask = useApp((s) => s.openTask);
   const navigate = useNavigate();
   const { data: tree } = useTree();
-  const { data: members = [] } = useMembers();
+  const { data: workspace } = useWorkspace();
+  const staff = isStaff(workspace?.role);
   const [query, setQuery] = useState('');
   const [active, setActive] = useState(0);
   const [results, setResults] = useState<SearchResults | null>(null);
@@ -88,8 +90,9 @@ export function CommandPalette() {
         run: () => navigate(`/list/${list.id}`),
       })),
     );
-    return [...base, ...spaces, ...lists];
-  }, [navigate, tree]);
+    const actions = staff ? base : base.filter(({ id }) => ['home', 'everything', 'settings', 'theme'].includes(id));
+    return [...actions, ...spaces, ...lists];
+  }, [navigate, tree, staff]);
 
   const filteredActions = query
     ? actions.filter((a) => a.label.toLowerCase().includes(query.toLowerCase())).slice(0, 5)
@@ -101,7 +104,7 @@ export function CommandPalette() {
       results.tasks.forEach((task) => out.push({
         key: `t-${task.id}`, group: 'Tasks', label: task.title,
         hint: `${task.status_name ?? ''} · ${task.list_name ?? ''}`, icon: List,
-        run: () => { openTask(task.id); setOpen(false); },
+        run: () => { openTask(Number(task.id)); setOpen(false); },
       }));
       results.docs.forEach((doc) => out.push({
         key: `d-${doc.id}`, group: 'Docs', label: doc.title, hint: doc.verified ? 'Verified wiki' : 'Doc',
@@ -136,6 +139,9 @@ export function CommandPalette() {
     <div className="fixed inset-0 z-[60] flex items-start justify-center bg-black/50 p-4 pt-[12vh] backdrop-blur-[2px]" onMouseDown={() => setOpen(false)}>
       <div
         className="w-full max-w-[600px] animate-slide-up overflow-hidden rounded-2xl border border-line bg-surface shadow-pop"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Search workspace"
         onMouseDown={(e) => e.stopPropagation()}
       >
         <div className="flex items-center gap-2 border-b border-line px-3">

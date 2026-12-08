@@ -6,7 +6,7 @@ import { escapeHtml } from '../lib/security';
 
 /** Download names: no path separators, angle brackets, quotes or control characters. */
 const safeFileName = (name: string) => (String(name || 'document').replace(/[<>:"/\\|?*\u0000-\u001f]+/g, '_').trim().slice(0, 100) || 'document');
-import { requireDocAccess, requireTaskAccess, requireWorkspaceAccess, requireScopeAccess } from '../lib/permissions';
+import { requireDocAccess, requireTaskAccess, requireWorkspaceAccess, requireScopeAccess, visibleSpaceIds } from '../lib/permissions';
 import { logActivity, mentionTargets, notify } from '../lib/activity';
 import { emitToSpaceAudience, emitToWorkspace } from '../realtime/bus';
 import { indexEntity } from '../services/ai';
@@ -191,7 +191,8 @@ export default async function collabRoutes(app: FastifyInstance) {
   // ── Docs ──────────────────────────────────────────────────────────────────
   app.get('/docs', { preHandler: [app.authenticate] }, async (req) => {
     const { workspaceId, spaceId } = req.query as Record<string, string>;
-    await requireWorkspaceAccess(req.user.sub, workspaceId, 'view');
+    await requireWorkspaceAccess(req.user.sub, workspaceId, 'edit');
+    const spaces = await visibleSpaceIds(req.user.sub, workspaceId);
     return q(
       `SELECT d.id, d.parent_doc_id, d.title, d.icon, d.cover_url, d.is_wiki, d.verified,
               d.verify_expires_at, d.updated_at, d.space_id, d.path::text AS path,
@@ -199,8 +200,9 @@ export default async function collabRoutes(app: FastifyInstance) {
               (SELECT count(*) FROM doc_links l WHERE l.source_doc_id=d.id) AS link_count
        FROM docs d LEFT JOIN users u ON u.id=d.updated_by
        WHERE d.workspace_id=$1 AND d.deleted_at IS NULL AND ($2::uuid IS NULL OR d.space_id=$2)
+         AND (d.space_id IS NULL OR d.space_id=ANY($3::uuid[]))
        ORDER BY d.title`,
-      [workspaceId, spaceId ?? null],
+      [workspaceId, spaceId ?? null, spaces],
     );
   });
 
@@ -344,7 +346,7 @@ h1{font-size:32px} .badge{font-size:11px;border:1px solid #22c55e;color:#16a34a;
   // ── Whiteboards ───────────────────────────────────────────────────────────
   app.get('/whiteboards', { preHandler: [app.authenticate] }, async (req) => {
     const { workspaceId } = req.query as { workspaceId: string };
-    await requireWorkspaceAccess(req.user.sub, workspaceId, 'view');
+    await requireWorkspaceAccess(req.user.sub, workspaceId, 'edit');
     return q('SELECT id, title, space_id, updated_at FROM whiteboards WHERE workspace_id=$1 AND deleted_at IS NULL ORDER BY updated_at DESC', [workspaceId]);
   });
 
@@ -364,7 +366,7 @@ h1{font-size:32px} .badge{font-size:11px;border:1px solid #22c55e;color:#16a34a;
     const id = uuidParam((req.params as any).id);
     const board = await one<any>('SELECT * FROM whiteboards WHERE id=$1 AND deleted_at IS NULL', [id]);
     if (!board) throw notFound();
-    await requireWorkspaceAccess(req.user.sub, board.workspace_id, 'view');
+    await requireWorkspaceAccess(req.user.sub, board.workspace_id, 'edit');
     return board;
   });
 
@@ -399,7 +401,7 @@ h1{font-size:32px} .badge{font-size:11px;border:1px solid #22c55e;color:#16a34a;
     const id = uuidParam((req.params as any).id);
     const att = await one<any>('SELECT * FROM attachments WHERE id=$1', [id]);
     if (!att) throw notFound();
-    await requireWorkspaceAccess(req.user.sub, att.workspace_id, 'view');
+    await requireWorkspaceAccess(req.user.sub, att.workspace_id, 'edit');
     const body = parse(
       z.object({
         text: z.string().min(1), x: z.number().min(0).max(1).optional(),

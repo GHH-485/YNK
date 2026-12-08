@@ -431,6 +431,6 @@ export async function bootstrapSystem(): Promise<void> {
      VALUES ($1,$2,'Workspace Owner',true,true,'UTC') RETURNING *`,
     [env.YNK_BOOTSTRAP_EMAIL, await hashPassword(env.YNK_BOOTSTRAP_PASSWORD)],
   );
-  await provisionWorkspace({ ownerId: owner!.id, name: env.YNK_BOOTSTRAP_WORKSPACE, demo: true });
+  await provisionWorkspace({ ownerId: owner!.id, name: env.YNK_BOOTSTRAP_WORKSPACE, demo: false });
   console.log(`[bootstrap] created owner ${env.YNK_BOOTSTRAP_EMAIL} with demo workspace`);
 }

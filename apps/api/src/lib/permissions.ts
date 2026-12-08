@@ -47,7 +47,7 @@ export async function resolveWorkspaceAccess(
   let access = ROLE_ACCESS[row.role as WorkspaceRole];
   let viaCustomRole = false;
   const perms = row.custom_permissions as { workspace?: string[] } | null;
-  if (perms?.workspace?.includes('full')) {
+  if (row.role !== 'guest' && perms?.workspace?.includes('full')) {
     access = 'full';
     viaCustomRole = true;
   }
@@ -62,6 +62,12 @@ export async function requireWorkspaceAccess(
   const result = await resolveWorkspaceAccess(userId, workspaceId);
   if (!atLeast(result.access, need)) throw forbidden(`Requires ${need} access to this workspace`);
   return result;
+}
+
+export async function requireCompanyAdmin(userId: string, workspaceId: string): Promise<AccessResult> {
+  const access = await requireWorkspaceAccess(userId, workspaceId, 'full');
+  if (access.role !== 'owner' && access.role !== 'admin') throw forbidden('Company administrators only');
+  return access;
 }
 
 /** Resolve access for a space, list, folder or task scope with inheritance. */
@@ -130,7 +136,7 @@ export async function resolveScopeAccess(
 
   // Space membership can only grant, never revoke, workspace-level access.
   const access =
-    member && RANK[member.perm] > RANK[base.access] ? member.perm : base.access;
+    base.role !== 'guest' && member && RANK[member.perm] > RANK[base.access] ? member.perm : base.access;
 
   return { ...base, access, isSpaceMember: Boolean(member) };
 }
@@ -180,6 +186,7 @@ export async function requireDocAccess(userId: string, docId: string, need: Acce
     [docId],
   );
   if (!doc) throw notFound('Document not found');
+  await requireWorkspaceAccess(userId, doc.workspace_id, 'edit');
   const access = await requireScopeAccess(
     userId,
     { workspaceId: doc.workspace_id, spaceId: doc.space_id, spacePrivacy: doc.space_privacy },
@@ -193,10 +200,12 @@ export async function visibleSpaceIds(userId: string, workspaceId: string): Prom
   const rows = await q<{ id: string }>(
     `SELECT s.id FROM spaces s
      WHERE s.workspace_id=$1 AND s.deleted_at IS NULL
-       AND (s.privacy='public'
+       AND ((s.privacy='public' AND EXISTS (
+              SELECT 1 FROM workspace_members wm WHERE wm.workspace_id=$1 AND wm.user_id=$2
+                AND wm.status='active' AND wm.role<>'guest'))
             OR EXISTS (SELECT 1 FROM space_members sm WHERE sm.space_id=s.id AND sm.user_id=$2)
             OR EXISTS (SELECT 1 FROM workspace_members wm
-                       WHERE wm.workspace_id=$1 AND wm.user_id=$2 AND wm.role IN ('owner','admin')))`,
+                       WHERE wm.workspace_id=$1 AND wm.user_id=$2 AND wm.status='active' AND wm.role IN ('owner','admin')))`,
     [workspaceId, userId],
   );
   return rows.map((r) => r.id);
@@ -236,7 +245,7 @@ export async function requireChannelAccess(
   channel: { id: string; workspace_id: string; is_private?: boolean; kind?: string },
   need: Access = 'view',
 ) {
-  const access = await requireWorkspaceAccess(userId, channel.workspace_id, need);
+  const access = await requireWorkspaceAccess(userId, channel.workspace_id, need === 'view' ? 'comment' : need);
   const restricted = channel.is_private || channel.kind === 'dm' || channel.kind === 'group_dm';
   if (restricted) {
     const member = await one('SELECT 1 AS ok FROM channel_members WHERE channel_id=$1 AND user_id=$2', [channel.id, userId]);

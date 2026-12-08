@@ -7,6 +7,7 @@ import {
   Sparkles, Trash2, User as UserIcon, Users, Zap,
 } from 'lucide-react';
 import { api, companies, isDemo } from '../lib/api';
+import { isCompanyAdmin, settingsTabAllowed } from '../lib/access';
 import { useInvalidate, useMe, useMembers, useTree, useWorkspace } from '../lib/queries';
 import { useApp } from '../store/app';
 import {
@@ -53,14 +54,16 @@ const INTEGRATIONS = [
 
 export function SettingsPage() {
   const [params, setParams] = useSearchParams();
-  const active = params.get('tab') ?? 'profile';
+  const requestedTab = params.get('tab') ?? 'profile';
   const { data: workspace } = useWorkspace();
-  const { data: members = [] } = useMembers();
+  const { data: members = [], refetch: refetchMembers } = useMembers();
   const { data: me } = useMe();
-  const myRole = members.find((member) => member.id === me?.id)?.role;
-  const manageMembers = myRole === 'owner' || myRole === 'admin';
+  const myRole = workspace?.role;
+  const manageMembers = isCompanyAdmin(myRole);
+  const visibleTabs = TABS.filter((tab) => settingsTabAllowed(tab.id, myRole));
+  const active = visibleTabs.some((tab) => tab.id === requestedTab) ? requestedTab : 'profile';
   const { data: tree } = useTree();
-  const { data: aiStatus } = useQuery({ queryKey: ['ai-status'], queryFn: () => api.ai.status() });
+  const { data: aiStatus } = useQuery({ queryKey: ['ai-status'], queryFn: () => api.ai.status(), enabled: manageMembers && active === 'ai' });
   const invalidate = useInvalidate();
   const theme = useApp((s) => s.theme);
   const setTheme = useApp((s) => s.setTheme);
@@ -72,6 +75,7 @@ export function SettingsPage() {
     catch { return { assigned: true, comments: true, due: true, digest: false, desktop: false, importantOnly: false, email: true }; }
   });
   const [invite, setInvite] = useState({ open: false, email: '', role: 'member' });
+  const [savingRoles, setSavingRoles] = useState<Record<string, string>>({});
   const [apiKeys, setApiKeys] = useState<any[]>([]);
   const [sessions, setSessions] = useState<any[]>([]);
   const [fields, setFields] = useState<CustomFieldDef[]>([]);
@@ -94,11 +98,14 @@ export function SettingsPage() {
   }, [me]);
 
   useEffect(() => {
-    api.automations.list().then(setAutomations).catch(() => setAutomations([]));
-    api.apiKeys.list().then(setApiKeys).catch(() => setApiKeys([]));
-    api.sessions.list().then(setSessions).catch(() => setSessions([]));
-    api.customFields.list().then(setFields).catch(() => setFields([]));
-  }, []);
+    if (!manageMembers) return;
+    if (active === 'automations') api.automations.list().then(setAutomations).catch(() => setAutomations([]));
+    if (active === 'security') {
+      api.apiKeys.list().then(setApiKeys).catch(() => setApiKeys([]));
+      api.sessions.list().then(setSessions).catch(() => setSessions([]));
+    }
+    if (active === 'fields') api.customFields.list().then(setFields).catch(() => setFields([]));
+  }, [active, manageMembers]);
 
   const saveProfile = async () => {
     try {
@@ -124,7 +131,7 @@ export function SettingsPage() {
     <div className="flex h-full">
       <aside className="hidden w-[218px] shrink-0 flex-col overflow-y-auto border-r border-line bg-surface/40 p-2 scroll-thin sm:flex">
         <p className="px-2 py-1 text-xs font-semibold">Settings</p>
-        {TABS.map((tab) => (
+        {visibleTabs.map((tab) => (
           <button
             key={tab.id}
             onClick={() => setParams({ tab: tab.id })}
@@ -147,7 +154,7 @@ export function SettingsPage() {
             onChange={(e) => setParams({ tab: e.target.value })}
             className="input mb-3 sm:hidden"
           >
-            {TABS.map((tab) => <option key={tab.id} value={tab.id}>{tab.label}</option>)}
+            {visibleTabs.map((tab) => <option key={tab.id} value={tab.id}>{tab.label}</option>)}
           </select>
 
           {notice && <p className="mb-3 rounded-lg border border-brand/30 bg-brand/10 px-3 py-2 text-2xs text-brand">{notice}</p>}
@@ -250,28 +257,25 @@ export function SettingsPage() {
                           {member.id === me?.id || member.role === 'owner' || (myRole !== 'owner' && (myRole !== 'admin' || member.role === 'admin')) ? (
                             <Badge color="#a78bfa">{parseRole(member)}</Badge>
                           ) : (
-                            <Menu
-                              width={150}
-                              trigger={<button className="rounded-md border border-line px-1.5 py-0.5 text-2xs hover:bg-elevated">{parseRole(member)} ▾</button>}
-                            >
-                              {['admin', 'member', 'guest'].map((role) => (
-                                <MenuItem
-                                  key={role}
-                                  active={parseRole(member) === role}
-                                  onClick={async () => {
-                                    try {
-                                      await api.membersUpdate(member.id, { role });
-                                      invalidate('members');
-                                      flash(`${member.name} is now ${role}.`);
-                                    } catch (error) {
-                                      flash(error instanceof Error ? error.message : 'Could not update role');
-                                    }
-                                  }}
-                                >
-                                  {role}
-                                </MenuItem>
-                              ))}
-                            </Menu>
+                            <select aria-label={`Role for ${member.name}`}
+                              className="rounded-md border border-line bg-surface px-1.5 py-1 text-xs"
+                              value={savingRoles[member.id] ?? parseRole(member)}
+                              disabled={!!savingRoles[member.id]}
+                              onChange={async (event) => {
+                                const role = event.target.value;
+                                setSavingRoles((current) => ({ ...current, [member.id]: role }));
+                                try {
+                                  await api.membersUpdate(member.id, { role });
+                                  await refetchMembers();
+                                  flash(`${member.name} is now ${role}.`);
+                                } catch (error) {
+                                  flash(error instanceof Error ? error.message : 'Could not update role');
+                                } finally {
+                                  setSavingRoles((current) => ({ ...current, [member.id]: '' }));
+                                }
+                              }}>
+                              {['admin', 'member', 'guest'].map((role) => <option key={role} value={role}>{role}</option>)}
+                            </select>
                           )}
                         </td>
                         <td className="px-3 py-2 text-2xs text-muted">{member.capacity_hours_day ?? 8}h / day</td>

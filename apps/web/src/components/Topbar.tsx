@@ -6,7 +6,8 @@ import {
 import { cn, fmtDuration, relTime } from '../lib/utils';
 import { useApp } from '../store/app';
 import { api, isDemo } from '../lib/api';
-import { useMe, useNotifications, useTree } from '../lib/queries';
+import { useMe, useNotifications, useTree, useWorkspace } from '../lib/queries';
+import { isStaff } from '../lib/access';
 import { Avatar, Drawer, IconButton, Menu, MenuItem, MenuLabel, Tooltip } from './ui';
 
 const CRUMB_LABELS: Record<string, string> = {
@@ -20,6 +21,8 @@ export function Topbar() {
   const location = useLocation();
   const { data: tree } = useTree();
   const { data: me } = useMe();
+  const { data: workspace } = useWorkspace();
+  const staff = isStaff(workspace?.role);
   const { data: notifications = [] } = useNotifications();
   const toggleSidebar = useApp((s) => s.toggleSidebar);
   const setMobileOpen = useApp((s) => s.setSidebarMobileOpen);
@@ -42,10 +45,11 @@ export function Topbar() {
     : CRUMB_LABELS[segments[0] ?? ''] ?? 'Home';
 
   useEffect(() => {
+    if (!staff) return;
     let alive = true;
     api.time.active().then((t) => alive && setTimer(t)).catch(() => undefined);
     return () => { alive = false; };
-  }, []);
+  }, [staff]);
 
   useEffect(() => {
     if (!timer) return;
@@ -110,7 +114,7 @@ export function Topbar() {
         </span>
       </Tooltip>
 
-      <IconButton icon={Sparkles} label="Ask YNK AI" className="hidden sm:inline-flex" onClick={() => navigate('/ai')} />
+      {staff && <IconButton icon={Sparkles} label="Ask YNK AI" className="hidden sm:inline-flex" onClick={() => navigate('/ai')} />}
 
       <button
         onClick={() => setNotifOpen(true)}
@@ -141,8 +145,10 @@ export function Topbar() {
           <p className="text-2xs text-faint">{me?.email}</p>
         </div>
         <div className="divider my-1" />
-        <MenuItem icon={Sparkles} onClick={() => navigate('/ai')}>YNK Brain</MenuItem>
-        <MenuItem icon={Timer} onClick={() => navigate('/time')}>Timesheets</MenuItem>
+        {staff && <>
+          <MenuItem icon={Sparkles} onClick={() => navigate('/ai')}>YNK Brain</MenuItem>
+          <MenuItem icon={Timer} onClick={() => navigate('/time')}>Timesheets</MenuItem>
+        </>}
         <MenuItem icon={Check} onClick={() => navigate('/settings')}>Preferences</MenuItem>
         <div className="divider my-1" />
         <MenuItem icon={Play} onClick={() => navigate('/login')}>Switch account</MenuItem>
@@ -177,7 +183,7 @@ export function Topbar() {
               key={n.id}
               onClick={() => {
                 if (n.entity_type === 'task') navigate(`/everything?task=${n.entity_id}`);
-                if (n.entity_type === 'channel') navigate(`/chat/${n.entity_id}`);
+                if (staff && n.entity_type === 'channel') navigate(`/chat/${n.entity_id}`);
                 setNotifOpen(false);
               }}
               className={cn(

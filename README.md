@@ -166,3 +166,15 @@ Caddyfile            Reverse proxy and SPA fallback
 4. Use the member's role menu to change their role. **Remove member** asks for confirmation and revokes company, space, and channel access. Owners are protected, and administrators cannot remove other administrators. An owner can remove an administrator. Use the assignee field in task quick add or the assignee picker in an existing task.
 
 Registration is controlled by `YNK_ALLOW_SIGNUP` on the API service. Invitations are shown in YNK and do not send email. No SMTP setup is required for in-app invitations. Share the site address and ask staff to register or sign in with the invited address. YNK does not verify mailbox ownership during registration. Verify the identity of the buyer or staff member separately before granting company access.
+
+### Workspace roles
+
+| Role | Access |
+| --- | --- |
+| Owner | Staff tools and company management. Owner membership is protected. Owners can manage company admins. |
+| Admin | Staff tools plus membership, space, custom-field, automation, API key, integration, and AI agent/settings management. Admin peers and the owner are protected from admin removal. |
+| Member | Tasks and lists within permitted spaces, Docs, Chat, Dashboards, Whiteboards, Goals, Time tracking, and YNK Brain. Personal settings are available. |
+| Guest | Home, read-only tasks in explicitly shared spaces, scoped search, personal notifications, and personal settings. |
+| Platform administrator | Server administration and company Admin grants. Workspace membership governs access to company work. |
+
+New companies and the first server workspace start with a General space and starter list. Sample records are available in the disconnected frontend preview.

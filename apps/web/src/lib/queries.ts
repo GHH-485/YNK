@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, type TaskQuery } from './api';
+import { isStaff } from './access';
 import type { Task } from './types';
 
 export const keys = {
@@ -38,8 +39,10 @@ export const useTree = () =>
 export const useWorkspace = () =>
   useQuery({ queryKey: keys.workspace, queryFn: () => api.workspace() });
 
-export const useMembers = () =>
-  useQuery({ queryKey: keys.members, queryFn: () => api.members(), staleTime: 60_000 });
+export const useMembers = () => {
+  const { data: workspace } = useWorkspace();
+  return useQuery({ queryKey: keys.members, queryFn: () => api.members(), staleTime: 60_000, enabled: isStaff(workspace?.role) });
+};
 
 export const useMe = () =>
   useQuery({ queryKey: keys.me, queryFn: () => api.me(), staleTime: 60_000 });

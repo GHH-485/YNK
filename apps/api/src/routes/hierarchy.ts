@@ -2,7 +2,7 @@ import { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { one, q, tx } from '../db';
 import { badRequest, forbidden, notFound, parse, uuidParam } from '../lib/http';
-import { currentWorkspace, requireScopeAccess, requireWorkspaceAccess } from '../lib/permissions';
+import { currentWorkspace, requireCompanyAdmin, requireScopeAccess, requireWorkspaceAccess } from '../lib/permissions';
 import { logActivity } from '../lib/activity';
 import { provisionWorkspace } from '../bootstrap';
 import { getIo } from '../realtime/bus';
@@ -23,8 +23,8 @@ export default async function hierarchyRoutes(app: FastifyInstance) {
   });
 
   app.post('/workspaces', { preHandler: [app.authenticate] }, async (req) => {
-    const body = parse(z.object({ name: z.string().trim().min(1).max(120), icon: z.string().optional(), demo: z.boolean().optional() }), req.body);
-    return provisionWorkspace({ ownerId: req.user.sub, name: body.name, demo: body.demo ?? false });
+    const body = parse(z.object({ name: z.string().trim().min(1).max(120), icon: z.string().optional() }), req.body);
+    return provisionWorkspace({ ownerId: req.user.sub, name: body.name });
   });
 
   app.get('/workspaces/current', { preHandler: [app.authenticate] }, async (req) => {
@@ -35,7 +35,7 @@ export default async function hierarchyRoutes(app: FastifyInstance) {
 
   app.patch('/workspaces/:workspaceId', { preHandler: [app.authenticate] }, async (req) => {
     const { workspaceId } = req.params as { workspaceId: string };
-    await requireWorkspaceAccess(req.user.sub, workspaceId, 'full');
+    await requireCompanyAdmin(req.user.sub, workspaceId);
     const body = parse(
       z.object({
         name: z.string().optional(), logoUrl: z.string().nullable().optional(),
@@ -61,16 +61,16 @@ export default async function hierarchyRoutes(app: FastifyInstance) {
   // ── Sidebar tree (spaces → folders → lists + counts) ──────────────────────
   app.get('/workspaces/:workspaceId/tree', { preHandler: [app.authenticate] }, async (req) => {
     const { workspaceId } = req.params as { workspaceId: string };
-    await requireWorkspaceAccess(req.user.sub, workspaceId, 'view');
+    const { role } = await requireWorkspaceAccess(req.user.sub, workspaceId, 'view');
     const spaces = await q<any>(
       `SELECT s.*, sm.perm AS space_perm,
               (SELECT count(*) FROM lists l WHERE l.space_id=s.id AND l.deleted_at IS NULL) AS list_count
        FROM spaces s LEFT JOIN space_members sm ON sm.space_id=s.id AND sm.user_id=$2
        WHERE s.workspace_id=$1 AND s.deleted_at IS NULL
-         AND (s.privacy='public' OR sm.user_id IS NOT NULL
+         AND ((s.privacy='public' AND $3::boolean) OR sm.user_id IS NOT NULL
               OR EXISTS (SELECT 1 FROM workspace_members wm WHERE wm.workspace_id=$1 AND wm.user_id=$2 AND wm.role IN ('owner','admin')))
        ORDER BY s.position, s.name`,
-      [workspaceId, req.user.sub],
+      [workspaceId, req.user.sub, role !== 'guest'],
     );
     const folders = await q<any>(
       `SELECT id, space_id, parent_folder_id, name, icon, color, privacy, position, path::text AS path
@@ -96,15 +96,15 @@ export default async function hierarchyRoutes(app: FastifyInstance) {
        ORDER BY l.position, l.name`,
       [workspaceId, req.user.sub],
     );
-    const docs = await q(
+    const docs = role === 'guest' ? [] : await q(
       `SELECT id, parent_doc_id, title, icon, verified, is_wiki, updated_at
-       FROM docs WHERE workspace_id=$1 AND deleted_at IS NULL ORDER BY title`,
-      [workspaceId],
+       FROM docs WHERE workspace_id=$1 AND deleted_at IS NULL AND (space_id IS NULL OR space_id=ANY($2::uuid[])) ORDER BY title`,
+      [workspaceId, spaces.map((space) => space.id)],
     );
-    const channels = await q(
+    const channels = role === 'guest' ? [] : await q(
       `SELECT c.id, c.name, c.kind, c.is_private, c.space_id
        FROM channels c
-       WHERE c.workspace_id=$1 AND (NOT c.is_private OR EXISTS (
+       WHERE c.workspace_id=$1 AND ((NOT c.is_private AND c.kind NOT IN ('dm','group_dm')) OR EXISTS (
          SELECT 1 FROM channel_members cm WHERE cm.channel_id=c.id AND cm.user_id=$2))`,
       [workspaceId, req.user.sub],
     );
@@ -130,7 +130,7 @@ export default async function hierarchyRoutes(app: FastifyInstance) {
       }),
       req.body,
     );
-    await requireWorkspaceAccess(req.user.sub, body.workspaceId, 'edit');
+    await requireCompanyAdmin(req.user.sub, body.workspaceId);
     const space = await one<any>(
       `INSERT INTO spaces (workspace_id, name, key, icon, color, privacy, settings, created_by)
        VALUES ($1,$2,upper($3),$4,$5,$6,$7,$8) RETURNING *`,
@@ -161,7 +161,7 @@ export default async function hierarchyRoutes(app: FastifyInstance) {
     const id = uuidParam((req.params as any).id);
     const space = await one<any>('SELECT * FROM spaces WHERE id=$1 AND deleted_at IS NULL', [id]);
     if (!space) throw notFound('Space not found');
-    await requireWorkspaceAccess(req.user.sub, space.workspace_id, 'edit');
+    await requireCompanyAdmin(req.user.sub, space.workspace_id);
     const body = parse(
       z.object({
         name: z.string().optional(), icon: z.string().optional(), color: z.string().optional(),
@@ -198,7 +198,7 @@ export default async function hierarchyRoutes(app: FastifyInstance) {
     const id = uuidParam((req.params as any).id);
     const space = await one<any>('SELECT workspace_id FROM spaces WHERE id=$1', [id]);
     if (!space) throw notFound('Space not found');
-    await requireWorkspaceAccess(req.user.sub, space.workspace_id, 'full');
+    await requireCompanyAdmin(req.user.sub, space.workspace_id);
     await q('UPDATE spaces SET deleted_at=now() WHERE id=$1', [id]);
     return { ok: true };
   });
@@ -434,7 +434,7 @@ export default async function hierarchyRoutes(app: FastifyInstance) {
   // ── Members & roles ───────────────────────────────────────────────────────
   app.get('/members', { preHandler: [app.authenticate] }, async (req) => {
     const { workspaceId } = req.query as { workspaceId: string };
-    const { role } = await requireWorkspaceAccess(req.user.sub, workspaceId, 'view');
+    const { role } = await requireWorkspaceAccess(req.user.sub, workspaceId, 'edit');
     return q(
       `SELECT u.id, u.name, u.email, u.avatar_url, u.title, m.role, m.status, m.title AS member_title,
               m.capacity_hours_day, m.points_per_sprint, m.joined_at, m.custom_role_id
@@ -561,7 +561,7 @@ export default async function hierarchyRoutes(app: FastifyInstance) {
     );
     const space = await one<any>('SELECT workspace_id FROM spaces WHERE id=$1', [body.spaceId]);
     if (!space) throw notFound('Space not found');
-    await requireWorkspaceAccess(req.user.sub, space.workspace_id, 'full');
+    await requireCompanyAdmin(req.user.sub, space.workspace_id);
     await q(
       `INSERT INTO space_members (space_id, user_id, perm) VALUES ($1,$2,$3)
        ON CONFLICT (space_id, user_id) DO UPDATE SET perm=EXCLUDED.perm`,

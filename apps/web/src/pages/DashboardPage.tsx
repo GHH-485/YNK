@@ -27,9 +27,9 @@ const DEFAULT_WIDGETS = [
 export function DashboardPage() {
   const navigate = useNavigate();
   const openTask = useApp((s) => s.openTask);
-  const { data, isLoading } = useQuery({ queryKey: ['dashboard'], queryFn: () => api.dashboard() });
-  const { data: tasks = [] } = useTasks({ everything: true, showClosed: true, limit: 2000 });
-  const { data: sprints = [] } = useQuery({ queryKey: ['sprints'], queryFn: () => api.sprints() });
+  const { data, isLoading, refetch: refreshDashboard, isFetching } = useQuery({ queryKey: ['dashboard'], queryFn: () => api.dashboard() });
+  const { data: tasks = [], refetch: refreshTasks } = useTasks({ everything: true, showClosed: true, limit: 2000 });
+  const { data: sprints = [], refetch: refreshSprints } = useQuery({ queryKey: ['sprints'], queryFn: () => api.sprints() });
   const [widgets, setWidgets] = useState(DEFAULT_WIDGETS.map((w) => ({ ...w })));
   const [aiSummary, setAiSummary] = useState<string | null>(null);
   const [aiLoading, setAiLoading] = useState(false);
@@ -72,6 +72,11 @@ export function DashboardPage() {
   const runAi = async () => {
     setAiLoading(true);
     try {
+      const status = await api.ai.status();
+      if (status?.config?.provider === 'ollama' && !status.ollama?.ok) {
+        setAiSummary('The local AI service is unavailable.');
+        return;
+      }
       const res = await api.ai.chat('Summarise workspace health, risks and blockers');
       setAiSummary(res.answer);
     } catch {
@@ -101,7 +106,7 @@ export function DashboardPage() {
             <p className="text-2xs text-faint">Live workspace reporting · widgets read from tasks, sprints and time entries · layout is stored on this device only</p>
           </div>
           <div className="ml-auto flex items-center gap-1.5">
-            <Button variant="outline" size="sm"><RefreshCw size={12} /> Refresh</Button>
+            <Button variant="outline" size="sm" loading={isFetching} onClick={() => void Promise.all([refreshDashboard(), refreshTasks(), refreshSprints()])}><RefreshCw size={12} /> Refresh</Button>
             <Menu
               align="right"
               width={230}

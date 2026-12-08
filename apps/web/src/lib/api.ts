@@ -25,6 +25,20 @@ let workspaceId = localStorage.getItem(WORKSPACE_KEY) ?? 'ws1';
 export const isDemo = () => demoMode;
 export const currentWorkspaceId = () => workspaceId;
 
+export interface AssignedComment {
+  id: string;
+  body_text: string;
+  entity_id: string;
+  created_at: string;
+  author: string | null;
+}
+
+export async function getAssignedComments(): Promise<AssignedComment[]> {
+  if (isDemo()) return [];
+  const result = await request<{ assignedComments: AssignedComment[] }>(`/inbox/summary?workspaceId=${workspaceId}`);
+  return result.assignedComments;
+}
+
 type Company = { id: string; name: string; role?: string };
 
 export function selectCompany(id: string) {
@@ -528,11 +542,11 @@ const realApi: YnkApi = {
   time: {
     removeEntry: async (id) => { await request(`/time/entries/${id}`, { method: 'DELETE' }); },
     active: async () => {
-      const res = await request<any>('/time/active');
+      const res = await request<any>(`/time/active?workspaceId=${workspaceId}`);
       return res.entry ? { taskId: Number(res.entry.task_id), startedAt: new Date(res.entry.started_at).getTime() } : null;
     },
     start: async (taskId) => { await request('/time/start', { method: 'POST', body: JSON.stringify({ taskId }) }); },
-    stop: async () => { await request('/time/stop', { method: 'POST' }); },
+    stop: async () => { await request(`/time/stop?workspaceId=${workspaceId}`, { method: 'POST' }); },
     entries: async (range) => {
       const res = await request<any>(`/timesheets?${qs({
         workspaceId,

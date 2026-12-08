@@ -104,7 +104,7 @@ export default async function planningRoutes(app: FastifyInstance) {
   // ── Goals & OKRs ─────────────────────────────────────────────────────────
   app.get('/goals', { preHandler: [app.authenticate] }, async (req) => {
     const { workspaceId } = req.query as { workspaceId: string };
-    await requireWorkspaceAccess(req.user.sub, workspaceId, 'view');
+    await requireWorkspaceAccess(req.user.sub, workspaceId, 'edit');
     const goals = await q<any>(
       `SELECT g.*, u.name AS owner_name FROM goals g LEFT JOIN users u ON u.id=g.owner_id
        WHERE g.workspace_id=$1 AND g.deleted_at IS NULL ORDER BY g.created_at DESC`,
@@ -212,7 +212,7 @@ export default async function planningRoutes(app: FastifyInstance) {
     const goalId = uuidParam((req.params as any).id);
     const goal = await one<any>('SELECT * FROM goals WHERE id=$1 AND deleted_at IS NULL', [goalId]);
     if (!goal) throw notFound();
-    await requireWorkspaceAccess(req.user.sub, goal.workspace_id, 'view');
+    await requireWorkspaceAccess(req.user.sub, goal.workspace_id, 'edit');
     const targets = await q<any>('SELECT * FROM goal_targets WHERE goal_id=$1', [goalId]);
     for (const target of targets) {
       if (target.target_type === 'task_progress' && target.source?.listId) {
@@ -235,10 +235,13 @@ export default async function planningRoutes(app: FastifyInstance) {
 
   // ── Time tracking ─────────────────────────────────────────────────────────
   app.get('/time/active', { preHandler: [app.authenticate] }, async (req) => {
+    const { workspaceId } = req.query as { workspaceId?: string };
+    if (workspaceId) await requireWorkspaceAccess(req.user.sub, workspaceId, 'edit');
     const entry = await one<any>(
       `SELECT te.*, t.title, t.custom_id FROM time_entries te JOIN tasks t ON t.id=te.task_id
-       WHERE te.user_id=$1 AND te.ended_at IS NULL`, [req.user.sub],
+       WHERE te.user_id=$1 AND te.ended_at IS NULL AND ($2::uuid IS NULL OR te.workspace_id=$2)`, [req.user.sub, workspaceId ?? null],
     );
+    if (entry && !workspaceId) await requireWorkspaceAccess(req.user.sub, entry.workspace_id, 'edit');
     return { entry };
   });
 
@@ -254,8 +257,11 @@ export default async function planningRoutes(app: FastifyInstance) {
   });
 
   app.post('/time/stop', { preHandler: [app.authenticate] }, async (req) => {
-    const entry = await one<any>('SELECT * FROM time_entries WHERE user_id=$1 AND ended_at IS NULL', [req.user.sub]);
+    const { workspaceId } = req.query as { workspaceId?: string };
+    if (workspaceId) await requireWorkspaceAccess(req.user.sub, workspaceId, 'edit');
+    const entry = await one<any>('SELECT * FROM time_entries WHERE user_id=$1 AND ended_at IS NULL AND ($2::uuid IS NULL OR workspace_id=$2)', [req.user.sub, workspaceId ?? null]);
     if (!entry) throw badRequest('No running timer');
+    if (!workspaceId) await requireWorkspaceAccess(req.user.sub, entry.workspace_id, 'edit');
     const stopped = await one<any>(
       `UPDATE time_entries SET ended_at=now(),
          duration_seconds=greatest(1, extract(epoch FROM (now()-started_at))::int)
@@ -292,7 +298,7 @@ export default async function planningRoutes(app: FastifyInstance) {
       [id, req.user.sub],
     );
     if (!entry) throw notFound('Completed time entry not found');
-    await requireWorkspaceAccess(req.user.sub, entry.workspace_id, 'view');
+    await requireWorkspaceAccess(req.user.sub, entry.workspace_id, 'edit');
     await q(
       `WITH removed AS (
          DELETE FROM time_entries WHERE id=$1 AND user_id=$2 AND ended_at IS NOT NULL
@@ -307,7 +313,7 @@ export default async function planningRoutes(app: FastifyInstance) {
 
   app.get('/timesheets', { preHandler: [app.authenticate] }, async (req) => {
     const { workspaceId, from, to, userId } = req.query as Record<string, string>;
-    await requireWorkspaceAccess(req.user.sub, workspaceId, 'view');
+    await requireWorkspaceAccess(req.user.sub, workspaceId, 'edit');
     const rows = await q<any>(
       `SELECT te.*, t.title, t.custom_id, u.name AS user_name, u.avatar_url
        FROM time_entries te JOIN tasks t ON t.id=te.task_id JOIN users u ON u.id=te.user_id
@@ -331,7 +337,7 @@ export default async function planningRoutes(app: FastifyInstance) {
 
   app.get('/timesheets/export', { preHandler: [app.authenticate] }, async (req) => {
     const { workspaceId, from, to } = req.query as Record<string, string>;
-    await requireWorkspaceAccess(req.user.sub, workspaceId, 'view');
+    await requireWorkspaceAccess(req.user.sub, workspaceId, 'edit');
     const rows = await q<any>(
       `SELECT te.started_at, u.name, t.custom_id, t.title, te.duration_seconds, te.billable, te.notes
        FROM time_entries te JOIN tasks t ON t.id=te.task_id JOIN users u ON u.id=te.user_id
@@ -356,7 +362,7 @@ export default async function planningRoutes(app: FastifyInstance) {
   // ── Workload / capacity ──────────────────────────────────────────────────
   app.get('/reports/workload', { preHandler: [app.authenticate] }, async (req) => {
     const { workspaceId, spaceId, from, to } = req.query as Record<string, string>;
-    await requireWorkspaceAccess(req.user.sub, workspaceId, 'view');
+    await requireWorkspaceAccess(req.user.sub, workspaceId, 'edit');
     const start = from ?? new Date().toISOString().slice(0, 10);
     const end = to ?? new Date(Date.now() + 7 * 864e5).toISOString().slice(0, 10);
     const members = await q<any>(
@@ -396,7 +402,7 @@ export default async function planningRoutes(app: FastifyInstance) {
   // ── Reporting for dashboard widgets ──────────────────────────────────────
   app.get('/reports/chart', { preHandler: [app.authenticate] }, async (req) => {
     const { workspaceId, groupBy, listId, spaceId, metric } = req.query as Record<string, string>;
-    await requireWorkspaceAccess(req.user.sub, workspaceId, 'view');
+    await requireWorkspaceAccess(req.user.sub, workspaceId, 'edit');
     const groupColumn =
       groupBy === 'priority' ? 't.priority' :
       groupBy === 'task_type' ? 't.task_type' :
@@ -427,7 +433,7 @@ export default async function planningRoutes(app: FastifyInstance) {
 
   app.get('/reports/overview', { preHandler: [app.authenticate] }, async (req) => {
     const { workspaceId, spaceId } = req.query as Record<string, string>;
-    await requireWorkspaceAccess(req.user.sub, workspaceId, 'view');
+    await requireWorkspaceAccess(req.user.sub, workspaceId, 'edit');
     const stats = await one<any>(
       `SELECT count(*) AS total,
               count(*) FILTER (WHERE s.bucket IN ('done','closed')) AS done,
@@ -470,7 +476,7 @@ export default async function planningRoutes(app: FastifyInstance) {
 
   app.get('/reports/time-leaderboard', { preHandler: [app.authenticate] }, async (req) => {
     const { workspaceId, days } = req.query as Record<string, string>;
-    await requireWorkspaceAccess(req.user.sub, workspaceId, 'view');
+    await requireWorkspaceAccess(req.user.sub, workspaceId, 'edit');
     const rows = await q(
       `SELECT u.id, u.name, u.avatar_url, coalesce(sum(te.duration_seconds),0) AS seconds,
               coalesce(sum(te.duration_seconds) FILTER (WHERE te.billable),0) AS billable
@@ -486,7 +492,7 @@ export default async function planningRoutes(app: FastifyInstance) {
 
   app.get('/reports/portfolio', { preHandler: [app.authenticate] }, async (req) => {
     const { workspaceId } = req.query as { workspaceId: string };
-    await requireWorkspaceAccess(req.user.sub, workspaceId, 'view');
+    await requireWorkspaceAccess(req.user.sub, workspaceId, 'edit');
     return q(
       `SELECT l.id, l.name, sp.name AS space_name, sp.color AS space_color,
               count(t.id) AS total,

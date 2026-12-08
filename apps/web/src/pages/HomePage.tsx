@@ -1,9 +1,9 @@
 import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  DndContext, DragEndEvent, PointerSensor, closestCenter, useSensor, useSensors,
+  DndContext, DragEndEvent, KeyboardSensor, PointerSensor, closestCenter, useSensor, useSensors,
 } from '@dnd-kit/core';
-import { SortableContext, arrayMove, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable';
+import { SortableContext, arrayMove, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import {
   ArrowRight, CalendarClock, FileText, GripVertical, MessageSquare, Plus, Sparkles,
@@ -11,7 +11,9 @@ import {
 } from 'lucide-react';
 import { useMe, useTask, useTasks, useTree, useWorkspace } from '../lib/queries';
 import { useApp } from '../store/app';
-import { api } from '../lib/api';
+import { api, getAssignedComments } from '../lib/api';
+import { useQuery } from '@tanstack/react-query';
+import { isStaff } from '../lib/access';
 import { Avatar, Badge, Button, EmptyState, Progress, Stat, StatusDot, Tabs } from '../components/ui';
 import { cn, fmtDate, fmtDuration, fmtMinutes, isOverdue, PRIORITY_META, relTime } from '../lib/utils';
 import type { Task } from '../lib/types';
@@ -49,7 +51,10 @@ export function HomePage() {
   const openTask = useApp((s) => s.openTask);
   const [tab, setTab] = useState('today');
   const [lineup, setLineup] = useState<number[] | null>(null);
-  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }));
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  );
 
   const mine = useMemo(
     () => tasks.filter((t) => t.assignees.some((a) => a.user_id === me?.id)),
@@ -59,9 +64,10 @@ export function HomePage() {
   const upcoming = mine.filter((t) => t.due_date && new Date(t.due_date) > new Date() && new Date(t.due_date) < new Date(Date.now() + 7 * 864e5));
   const overdue = mine.filter(isOverdue);
   const shown = tab === 'today' ? today : tab === 'upcoming' ? upcoming : mine;
-  const assignedComments = [
-    { id: 'c-assigned', taskId: tasks[1]?.id, text: 'Can you confirm the enterprise tier price before I lock the page?', author: 'Priya Nair', at: new Date(Date.now() - 18 * 3600e3).toISOString() },
-  ];
+  const { data: assignedComments = [], isError: commentsFailed } = useQuery({
+    queryKey: ['assigned-comments', workspace?.id], queryFn: getAssignedComments, enabled: !!workspace,
+  });
+  const staff = isStaff(workspace?.role);
 
   const lineupIds = lineup ?? mine.slice(0, 6).map((t) => t.id);
   const lineupTasks = lineupIds.map((id) => mine.find((t) => t.id === id)).filter(Boolean) as Task[];
@@ -69,8 +75,9 @@ export function HomePage() {
   const onDragEnd = (event: DragEndEvent) => {
     const { active, over } = event;
     if (!over || active.id === over.id) return;
-    const oldIndex = lineupIds.indexOf(Number(active.id));
-    const newIndex = lineupIds.indexOf(Number(over.id));
+    const oldIndex = lineupIds.findIndex((id) => String(id) === String(active.id));
+    const newIndex = lineupIds.findIndex((id) => String(id) === String(over.id));
+    if (oldIndex < 0 || newIndex < 0) return;
     setLineup(arrayMove(lineupIds, oldIndex, newIndex));
   };
 
@@ -93,8 +100,8 @@ export function HomePage() {
             </p>
           </div>
           <div className="flex items-center gap-2">
-            <Button variant="outline" onClick={() => navigate('/dashboard')}><TrendingUp size={13} /> Dashboard</Button>
-            {workspace?.role !== 'guest' && <Button variant="primary" disabled={!tree} onClick={() => navigate(firstList
+            {staff && <Button variant="outline" onClick={() => navigate('/dashboard')}><TrendingUp size={13} /> Dashboard</Button>}
+            {staff && <Button variant="primary" disabled={!tree} onClick={() => navigate(firstList
               ? `/list/${firstList.id}?new=1`
               : firstSpace ? `/space/${firstSpace.id}?new=list` : '/settings?tab=spaces')}>
               <Plus size={13} /> New task
@@ -104,7 +111,7 @@ export function HomePage() {
 
         <div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
           <Stat label="Assigned to me" value={mine.length} hint={`${today.length} due today`} />
-          <Stat label="Completed today" value={doneToday} accent="#22c55e" hint="+12% vs. yesterday" />
+          <Stat label="Completed today" value={doneToday} accent="#22c55e" />
           <Stat label="Overdue" value={overdue.length} accent={overdue.length ? '#ef4444' : undefined} hint="Needs attention" />
           <div className="rounded-xl border border-line bg-surface p-4">
             <p className="text-2xs font-medium uppercase tracking-wider text-faint">Focus trend</p>
@@ -181,27 +188,30 @@ export function HomePage() {
                 <Badge color="#f59e0b">{assignedComments.length}</Badge>
               </div>
               <div className="p-2">
+                {commentsFailed ? <p className="p-2 text-xs text-danger">Could not load assigned comments.</p> :
+                  assignedComments.length === 0 && <p className="p-2 text-xs text-muted">No assigned comments.</p>}
                 {assignedComments.map((comment) => (
                   <button
                     key={comment.id}
-                    onClick={() => comment.taskId && openTask(comment.taskId)}
+                    onClick={() => openTask(Number(comment.entity_id))}
                     className="w-full rounded-lg border border-line p-2 text-left hover:bg-elevated"
                   >
-                    <p className="text-xs leading-relaxed text-muted">{comment.text}</p>
+                    <p className="text-xs leading-relaxed text-muted">{comment.body_text}</p>
                     <p className="mt-1.5 flex items-center gap-1.5 text-2xs text-faint">
-                      <Avatar name={comment.author} size={14} /> {comment.author} · {relTime(comment.at)}
+                      <Avatar name={comment.author ?? 'Unknown author'} size={14} /> {comment.author ?? 'Unknown author'} · {relTime(comment.created_at)}
                     </p>
                   </button>
                 ))}
               </div>
             </div>
 
-            <div className="card overflow-hidden">
+            {staff && <div className="card overflow-hidden">
               <div className="flex items-center justify-between border-b border-line px-3 py-2">
                 <h2 className="flex items-center gap-1.5 text-sm font-semibold"><FileText size={13} /> Recent docs</h2>
                 <button onClick={() => navigate('/docs')} className="text-2xs text-muted hover:text-ink">All</button>
               </div>
               <div className="p-1">
+                {!tree?.docs.length && <p className="p-2 text-xs text-muted">No recent docs.</p>}
                 {(tree?.docs ?? []).slice(0, 4).map((doc) => (
                   <button
                     key={doc.id}
@@ -214,9 +224,9 @@ export function HomePage() {
                   </button>
                 ))}
               </div>
-            </div>
+            </div>}
 
-            <button
+            {staff && <button
               onClick={() => navigate('/ai')}
               className="flex w-full items-center gap-2 rounded-xl border border-brand/30 bg-gradient-to-br from-brand/10 to-transparent p-3 text-left transition-colors hover:border-brand/50"
             >
@@ -226,7 +236,7 @@ export function HomePage() {
                 <span className="block text-2xs text-faint">Offline answers from your workspace</span>
               </span>
               <ArrowRight size={13} className="text-brand" />
-            </button>
+            </button>}
           </div>
         </div>
 

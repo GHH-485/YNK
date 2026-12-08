@@ -2,7 +2,7 @@ import { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { one, q } from '../db';
 import { badRequest, notFound, parse, uuidParam } from '../lib/http';
-import { requireScopeAccess, requireTaskAccess, requireWorkspaceAccess } from '../lib/permissions';
+import { requireCompanyAdmin, requireScopeAccess, requireTaskAccess, requireWorkspaceAccess } from '../lib/permissions';
 import { setCustomFields } from '../lib/tasks';
 import { addJob, Q } from '../queues';
 
@@ -78,7 +78,7 @@ export default async function fieldRoutes(app: FastifyInstance) {
       }),
       req.body,
     );
-    await requireWorkspaceAccess(req.user.sub, body.workspaceId, 'edit');
+    await requireCompanyAdmin(req.user.sub, body.workspaceId);
     const field = await one<any>(
       `INSERT INTO custom_field_defs
         (workspace_id, scope_type, scope_id, name, field_type, config, ai_prompt, required, position)
@@ -97,7 +97,7 @@ export default async function fieldRoutes(app: FastifyInstance) {
     const id = uuidParam((req.params as any).id);
     const field = await one<any>('SELECT * FROM custom_field_defs WHERE id=$1 AND deleted_at IS NULL', [id]);
     if (!field) throw notFound();
-    await requireWorkspaceAccess(req.user.sub, field.workspace_id, 'edit');
+    await requireCompanyAdmin(req.user.sub, field.workspace_id);
     const body = parse(
       z.object({
         name: z.string().optional(), config: z.record(z.any()).optional(),
@@ -117,7 +117,7 @@ export default async function fieldRoutes(app: FastifyInstance) {
     const id = uuidParam((req.params as any).id);
     const field = await one<any>('SELECT workspace_id FROM custom_field_defs WHERE id=$1', [id]);
     if (!field) throw notFound();
-    await requireWorkspaceAccess(req.user.sub, field.workspace_id, 'edit');
+    await requireCompanyAdmin(req.user.sub, field.workspace_id);
     await q('UPDATE custom_field_defs SET deleted_at=now() WHERE id=$1', [id]);
     return { ok: true };
   });

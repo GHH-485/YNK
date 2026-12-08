@@ -43,7 +43,7 @@ export default async function chatRoutes(app: FastifyInstance) {
   // ── Channels ──────────────────────────────────────────────────────────────
   app.get('/channels', { preHandler: [app.authenticate] }, async (req) => {
     const { workspaceId } = req.query as { workspaceId: string };
-    await requireWorkspaceAccess(req.user.sub, workspaceId, 'view');
+    await requireWorkspaceAccess(req.user.sub, workspaceId, 'edit');
     const channels = await q<any>(
       `SELECT c.*,
               (SELECT count(*) FROM channel_members m WHERE m.channel_id=c.id) AS member_count,
@@ -312,6 +312,7 @@ export default async function chatRoutes(app: FastifyInstance) {
   // ── Notifications / unified inbox ────────────────────────────────────────
   app.get('/notifications', { preHandler: [app.authenticate] }, async (req) => {
     const { workspaceId, filter } = req.query as { workspaceId: string; filter?: string };
+    await requireWorkspaceAccess(req.user.sub, workspaceId, 'view');
     const conditions: string[] = ['n.user_id=$2', 'n.cleared_at IS NULL'];
     if (filter === 'unread') conditions.push('n.read_at IS NULL');
     if (filter === 'important') conditions.push('n.important = true');
@@ -351,6 +352,7 @@ export default async function chatRoutes(app: FastifyInstance) {
 
   app.post('/notifications/read-all', { preHandler: [app.authenticate] }, async (req) => {
     const body = parse(z.object({ workspaceId: z.string().uuid() }), req.body);
+    await requireWorkspaceAccess(req.user.sub, body.workspaceId, 'view');
     await q('UPDATE notifications SET read_at=now() WHERE user_id=$1 AND workspace_id=$2 AND read_at IS NULL', [req.user.sub, body.workspaceId]);
     return { ok: true };
   });
@@ -369,10 +371,11 @@ export default async function chatRoutes(app: FastifyInstance) {
          LIMIT 50`,
         [workspaceId, req.user.sub],
       ),
-      q(
+      q<{ id: string; body_text: string; entity_type: string; entity_id: string; created_at: string; author: string | null }>(
         `SELECT c.id, c.body_text, c.entity_type, c.entity_id, c.created_at, u.name AS author
          FROM comments c LEFT JOIN users u ON u.id=c.author_id
-         WHERE c.workspace_id=$1 AND c.assigned_to=$2 AND c.resolved=false AND c.deleted_at IS NULL
+         WHERE c.workspace_id=$1 AND c.assigned_to=$2 AND c.entity_type='task'
+           AND c.resolved=false AND c.deleted_at IS NULL
          ORDER BY c.created_at DESC LIMIT 30`,
         [workspaceId, req.user.sub],
       ),
@@ -395,9 +398,18 @@ export default async function chatRoutes(app: FastifyInstance) {
         [req.user.sub, workspaceId],
       ),
     ]);
+    const visibleComments = await Promise.all(mentions.map(async (comment) => {
+      try {
+        await requireTaskAccess(req.user.sub, Number(comment.entity_id), 'view');
+        return comment;
+      } catch (error) {
+        if ([403, 404].includes((error as { statusCode?: number }).statusCode ?? 0)) return null;
+        throw error;
+      }
+    }));
     return {
       myWork: assigned,
-      assignedComments: mentions,
+      assignedComments: visibleComments.filter(Boolean),
       dueSoon: due,
       unread: unread?.n ?? 0,
       recentTime: timeEntries,

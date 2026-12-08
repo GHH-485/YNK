@@ -9,7 +9,8 @@ import {
 } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { useApp } from '../store/app';
-import { useMembers, useTree, useWorkspace } from '../lib/queries';
+import { useMe, useTree, useWorkspace } from '../lib/queries';
+import { companyPageAllowed, isCompanyAdmin, isStaff } from '../lib/access';
 import { api } from '../lib/api';
 import { Avatar, IconButton, Menu, MenuItem, MenuLabel } from './ui';
 import type { Folder, Space } from '../lib/types';
@@ -87,7 +88,7 @@ function FolderNode({ folder, all, lists, spaceColor, depth = 0 }: {
   );
 }
 
-function SpaceNode({ space }: { space: Space }) {
+function SpaceNode({ space, staff, admin }: { space: Space; staff: boolean; admin: boolean }) {
   const expanded = useApp((s) => s.expandedSpaces.includes(space.id));
   const toggle = useApp((s) => s.toggleSpace);
   const navigate = useNavigate();
@@ -115,9 +116,9 @@ function SpaceNode({ space }: { space: Space }) {
           align="right"
           trigger={<button className="icon-btn h-5 w-5 opacity-0 group-hover:opacity-100"><MoreHorizontal size={13} /></button>}
         >
-          <MenuItem icon={Plus} onClick={() => navigate(`/space/${space.id}?new=list`)}>New list</MenuItem>
+          {staff && <MenuItem icon={Plus} onClick={() => navigate(`/space/${space.id}?new=list`)}>New list</MenuItem>}
           <MenuItem icon={FolderIcon} onClick={() => navigate(`/space/${space.id}`)}>Open space</MenuItem>
-          <MenuItem icon={Settings} onClick={() => navigate(`/settings?tab=spaces`)}>Space settings</MenuItem>
+          {admin && <MenuItem icon={Settings} onClick={() => navigate(`/settings?tab=spaces`)}>Space settings</MenuItem>}
         </Menu>
       </div>
       {expanded && (
@@ -131,12 +132,12 @@ function SpaceNode({ space }: { space: Space }) {
           {!folders.length && !lists.length && (
             <p className="py-1 pl-9 text-2xs italic text-faint">No lists yet</p>
           )}
-          <button
+          {staff && <button
             onClick={() => navigate(`/space/${space.id}?new=list`)}
             className="ml-8 flex w-[calc(100%-2rem)] items-center gap-1.5 rounded-md py-1 text-2xs text-faint hover:bg-elevated hover:text-ink"
           >
             <Plus size={11} /> New list
-          </button>
+          </button>}
         </div>
       )}
     </div>
@@ -147,7 +148,9 @@ export function Sidebar() {
   const navigate = useNavigate();
   const { data: tree } = useTree();
   const { data: workspace } = useWorkspace();
-  const { data: members = [] } = useMembers();
+  const { data: me } = useMe();
+  const staff = isStaff(workspace?.role);
+  const admin = isCompanyAdmin(workspace?.role);
   const collapsed = useApp((s) => s.sidebarCollapsed);
   const mobileOpen = useApp((s) => s.sidebarMobileOpen);
   const setMobileOpen = useApp((s) => s.setSidebarMobileOpen);
@@ -167,8 +170,8 @@ export function Sidebar() {
       { to: '/goals', icon: Target, label: 'Goals & OKRs' },
       { to: '/time', icon: Timer, label: 'Time tracking' },
       { to: '/ai', icon: Brain, label: 'YNK Brain' },
-    ],
-    [],
+    ].filter((item) => companyPageAllowed(item.to, workspace?.role)),
+    [workspace?.role],
   );
 
   if (collapsed) {
@@ -215,8 +218,8 @@ export function Sidebar() {
             <MenuItem icon={Check} active onClick={() => undefined}>{workspace?.name ?? 'YNK HQ'}</MenuItem>
             <div className="divider my-1" />
             <MenuItem icon={Settings} onClick={() => navigate('/settings')}>Workspace settings</MenuItem>
-            <MenuItem icon={Users} onClick={() => navigate('/settings?tab=members')}>Invite people</MenuItem>
-            <MenuItem icon={Shield} onClick={() => navigate('/admin')}>Server admin</MenuItem>
+            {admin && <MenuItem icon={Users} onClick={() => navigate('/settings?tab=members')}>Invite people</MenuItem>}
+            {me?.isServerAdmin && <MenuItem icon={Shield} onClick={() => navigate('/admin')}>Server admin</MenuItem>}
             <div className="divider my-1" />
             <MenuItem icon={Plus} onClick={() => navigate('/companies')}>Switch or create company</MenuItem>
           </Menu>
@@ -251,7 +254,6 @@ export function Sidebar() {
               >
                 <item.icon size={14} className="opacity-80" />
                 <span className="flex-1">{item.label}</span>
-                {item.to === '/chat' && <span className="rounded-full bg-brand/15 px-1.5 text-2xs text-brand">3</span>}
               </NavLink>
             ))}
           </nav>
@@ -260,20 +262,20 @@ export function Sidebar() {
             <button onClick={() => setShowSpaces((v) => !v)} className="flex items-center gap-1 text-2xs font-semibold uppercase tracking-wider text-faint hover:text-muted">
               {showSpaces ? <ChevronDown size={11} /> : <ChevronRight size={11} />} Spaces
             </button>
-            <IconButton icon={Plus} label="New space" className="h-5 w-5" onClick={() => navigate('/settings?tab=spaces')} />
+            {admin && <IconButton icon={Plus} label="New space" className="h-5 w-5" onClick={() => navigate('/settings?tab=spaces')} />}
           </div>
 
           <div className="mt-1.5">
-            {showSpaces && (tree?.spaces ?? []).map((space) => <SpaceNode key={space.id} space={space} />)}
-            <button
+            {showSpaces && (tree?.spaces ?? []).map((space) => <SpaceNode key={space.id} space={space} staff={staff} admin={admin} />)}
+            {admin && <button
               onClick={() => navigate('/settings?tab=spaces')}
               className="mt-1 flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-[13px] text-faint hover:bg-elevated hover:text-ink"
             >
               <Plus size={13} /> New space
-            </button>
+            </button>}
           </div>
 
-          <div className="mt-5 px-1 text-2xs font-semibold uppercase tracking-wider text-faint">Recent docs</div>
+          {staff && <div className="mt-5 px-1 text-2xs font-semibold uppercase tracking-wider text-faint">Recent docs</div>}
           <div className="mt-1">
             {(tree?.docs ?? []).slice(0, 4).map((doc) => (
               <NavLink
@@ -298,21 +300,21 @@ export function Sidebar() {
               {theme === 'dark' ? <Sparkles size={14} /> : <Bot size={14} />}
             </button>
             <button onClick={() => navigate('/settings')} className="icon-btn" title="Settings"><Settings size={14} /></button>
-            <button onClick={() => navigate('/settings?tab=trash')} className="icon-btn" title="Trash"><Trash2 size={14} /></button>
+            {admin && <button onClick={() => navigate('/settings?tab=trash')} className="icon-btn" title="Trash"><Trash2 size={14} /></button>}
             <div className="flex-1" />
             <button onClick={() => navigate('/settings')} className="flex items-center gap-1.5 rounded-md px-1 py-1 hover:bg-elevated">
-              <Avatar name={members[0]?.name ?? 'Maya Chen'} size={22} />
+              <Avatar name={me?.name ?? 'Account'} size={22} />
               <ChevronDown size={11} className="text-faint" />
             </button>
           </div>
-          <button
+          {staff && <button
             onClick={() => navigate('/ai')}
             className="flex w-full items-center gap-2 rounded-lg border border-brand/25 bg-brand-soft/60 px-2 py-1.5 text-left text-xs text-brand transition-colors hover:bg-brand-soft"
           >
             <Sparkles size={13} />
             <span className="flex-1">Ask YNK Brain</span>
             <span className="text-2xs opacity-60">local</span>
-          </button>
+          </button>}
         </div>
       </aside>
     </>

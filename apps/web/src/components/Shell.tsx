@@ -7,11 +7,15 @@ import { TaskTray } from './TaskTray';
 import { CommandPalette } from './CommandPalette';
 import { useApp } from '../store/app';
 import { useRealtime } from '../lib/useRealtime';
+import { useMe, useWorkspace } from '../lib/queries';
+import { companyPageAllowed, isStaff } from '../lib/access';
 
 export function Shell() {
   const setCommandOpen = useApp((s) => s.setCommandOpen);
   const setMobileOpen = useApp((s) => s.setSidebarMobileOpen);
   const location = useLocation();
+  const { data: workspace, isPending } = useWorkspace();
+  const { data: me, isPending: accountPending } = useMe();
   useRealtime();
 
   useEffect(() => {
@@ -45,11 +49,13 @@ export function Shell() {
       <div className="flex min-w-0 flex-1 flex-col">
         <Topbar />
         <main className="min-h-0 flex-1 overflow-hidden">
-          <Outlet />
+          {isPending || (location.pathname === '/admin' && accountPending) ? <p className="p-4 text-sm text-muted">Loading access…</p> :
+            companyPageAllowed(location.pathname, workspace?.role, me?.isServerAdmin) ? <Outlet /> :
+              <p role="status" className="p-4 text-sm">Your role does not have access to this page.</p>}
         </main>
       </div>
       <TaskModal />
-      <TaskTray />
+      {isStaff(workspace?.role) && <TaskTray />}
       <CommandPalette />
     </div>
   );

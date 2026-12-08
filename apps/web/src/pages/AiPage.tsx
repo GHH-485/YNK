@@ -4,6 +4,8 @@ import {
   Send, Shield, Sparkles, Trash2, Zap,
 } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
+import { isCompanyAdmin } from '../lib/access';
+import { useWorkspace } from '../lib/queries';
 import { api } from '../lib/api';
 import { useApp } from '../store/app';
 import { Badge, Button, IconButton, Spinner, Tooltip } from '../components/ui';
@@ -40,14 +42,16 @@ export function AiPage() {
     {
       id: 'welcome',
       role: 'assistant',
-      text: 'Hi Maya — I’m YNK Brain, running against your local workspace. I read tasks, docs, comments and chat without sending anything off this machine. Ask me about status, risks, owners or decisions, and I’ll cite the sources I used.',
+      text: 'Ask YNK Brain about workspace status, risks, owners, or decisions. Answers can cite workspace sources.',
       at: Date.now(),
     },
   ]);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<any>(null);
-  const { data: agents = [] } = useQuery({ queryKey: ['ai-agents'], queryFn: () => api.agents.list() });
+  const { data: workspace } = useWorkspace();
+  const manageAgents = isCompanyAdmin(workspace?.role);
+  const { data: agents = [] } = useQuery({ queryKey: ['ai-agents'], queryFn: () => api.agents.list(), enabled: manageAgents });
   const [copied, setCopied] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
 
@@ -102,16 +106,11 @@ export function AiPage() {
             Workspace Q&A
             <span className="block text-2xs text-faint">{sourceCount} sources cited</span>
           </button>
-          {['Launch risk review', 'Pricing decision log', 'Sprint retro notes'].map((thread) => (
-            <button key={thread} className="w-full rounded-md px-2 py-1.5 text-left text-xs text-muted hover:bg-elevated hover:text-ink">
-              {thread}
-            </button>
-          ))}
         </div>
         <div className="mt-3 rounded-lg border border-line bg-surface p-2">
           <p className="flex items-center gap-1 text-2xs font-medium"><Cpu size={11} /> {model}</p>
           <p className="mt-0.5 text-2xs text-faint">Embeddings: {status?.config?.embedModel ?? 'nomic-embed-text'}</p>
-          <p className="mt-1 flex items-center gap-1 text-2xs text-success"><span className="h-1.5 w-1.5 rounded-full bg-success" /> {status ? 'Ollama responding' : 'Checking model…'}</p>
+          <p className="mt-1 text-2xs text-muted">{status ? status.ollama?.ok ? 'Ollama responding' : 'Ollama unavailable' : 'Checking model…'}</p>
         </div>
         <div className="mt-2 rounded-lg border border-line bg-surface p-2 text-2xs text-faint">
           <p className="flex items-center gap-1 text-muted"><Shield size={10} /> Private by design</p>
@@ -122,7 +121,7 @@ export function AiPage() {
       <div className="flex min-w-0 flex-1 flex-col">
         <div className="flex h-11 shrink-0 items-center gap-2 border-b border-line px-3">
           <button onClick={() => setTab('chat')} className={cn('rounded-md px-2 py-1 text-xs', tab === 'chat' ? 'bg-elevated font-medium' : 'text-muted')}>Ask</button>
-          <button onClick={() => setTab('agents')} className={cn('rounded-md px-2 py-1 text-xs', tab === 'agents' ? 'bg-elevated font-medium' : 'text-muted')}>Agents</button>
+          {manageAgents && <button onClick={() => setTab('agents')} className={cn('rounded-md px-2 py-1 text-xs', tab === 'agents' ? 'bg-elevated font-medium' : 'text-muted')}>Agents</button>}
           <div className="ml-auto flex items-center gap-1 text-2xs text-faint">
             <Mic size={11} /> Whisper {status?.whisper?.ok ? 'ready' : 'idle'}
           </div>
