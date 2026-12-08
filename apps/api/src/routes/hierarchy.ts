@@ -5,6 +5,8 @@ import { badRequest, forbidden, notFound, parse, uuidParam } from '../lib/http';
 import { currentWorkspace, requireScopeAccess, requireWorkspaceAccess } from '../lib/permissions';
 import { logActivity } from '../lib/activity';
 import { provisionWorkspace } from '../bootstrap';
+import { getIo } from '../realtime/bus';
+import { disconnectCollaborator } from '../realtime/yjs';
 
 const scopeEnum = z.enum(['workspace', 'space', 'folder', 'list']);
 
@@ -16,12 +18,12 @@ export default async function hierarchyRoutes(app: FastifyInstance) {
               w.storage_quota_bytes, w.storage_used_bytes, m.role,
               (SELECT count(*) FROM workspace_members wm2 WHERE wm2.workspace_id=w.id) AS member_count
        FROM workspaces w JOIN workspace_members m ON m.workspace_id=w.id
-       WHERE m.user_id=$1 AND w.deleted_at IS NULL ORDER BY w.created_at`, [req.user.sub],
+       WHERE m.user_id=$1 AND m.status='active' AND w.deleted_at IS NULL ORDER BY w.created_at`, [req.user.sub],
     );
   });
 
   app.post('/workspaces', { preHandler: [app.authenticate] }, async (req) => {
-    const body = parse(z.object({ name: z.string().min(1), icon: z.string().optional(), demo: z.boolean().optional() }), req.body);
+    const body = parse(z.object({ name: z.string().trim().min(1).max(120), icon: z.string().optional(), demo: z.boolean().optional() }), req.body);
     return provisionWorkspace({ ownerId: req.user.sub, name: body.name, demo: body.demo ?? false });
   });
 
@@ -432,13 +434,14 @@ export default async function hierarchyRoutes(app: FastifyInstance) {
   // ── Members & roles ───────────────────────────────────────────────────────
   app.get('/members', { preHandler: [app.authenticate] }, async (req) => {
     const { workspaceId } = req.query as { workspaceId: string };
-    await requireWorkspaceAccess(req.user.sub, workspaceId, 'view');
+    const { role } = await requireWorkspaceAccess(req.user.sub, workspaceId, 'view');
     return q(
       `SELECT u.id, u.name, u.email, u.avatar_url, u.title, m.role, m.status, m.title AS member_title,
               m.capacity_hours_day, m.points_per_sprint, m.joined_at, m.custom_role_id
        FROM workspace_members m JOIN users u ON u.id=m.user_id
-       WHERE m.workspace_id=$1 ORDER BY CASE m.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, u.name`,
-      [workspaceId],
+       WHERE m.workspace_id=$1 AND u.deleted_at IS NULL AND (m.status='active' OR $2::boolean)
+       ORDER BY CASE m.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, u.name`,
+      [workspaceId, role === 'owner' || role === 'admin'],
     );
   });
 
@@ -446,9 +449,10 @@ export default async function hierarchyRoutes(app: FastifyInstance) {
     const { userId } = req.params as { userId: string };
     const { workspaceId } = req.query as { workspaceId: string };
     const me = await requireWorkspaceAccess(req.user.sub, workspaceId, 'full');
+    if (me.role !== 'owner' && me.role !== 'admin') throw forbidden('Company administrators only');
     const body = parse(
       z.object({
-        role: z.enum(['owner', 'admin', 'member', 'guest']).optional(),
+        role: z.enum(['admin', 'member', 'guest']).optional(),
         status: z.enum(['active', 'invited', 'suspended']).optional(),
         customRoleId: z.string().uuid().nullable().optional(),
         capacityHoursDay: z.number().min(0).max(24).optional(),
@@ -457,23 +461,19 @@ export default async function hierarchyRoutes(app: FastifyInstance) {
       }),
       req.body,
     );
-    if (me.role !== 'owner' && body.role === 'owner') throw badRequest('Only an owner can transfer ownership');
     const target = await one<{ role: string }>(
       'SELECT role FROM workspace_members WHERE workspace_id=$1 AND user_id=$2', [workspaceId, userId],
     );
     if (!target) throw notFound('Member not found');
+    if (userId === req.user.sub && (body.role || body.status)) throw forbidden('You cannot change your own role or status');
     // Admins must not be able to demote, suspend or edit an owner (or fellow admins' roles).
     if (me.role !== 'owner' && (target.role === 'owner' || (target.role === 'admin' && (body.role || body.status)))) {
       throw forbidden('Only a workspace owner can change an owner or an admin');
     }
     // Never leave a workspace without an active owner.
-    const losingOwner = target.role === 'owner' && ((body.role && body.role !== 'owner') || (body.status && body.status !== 'active'));
-    if (losingOwner) {
-      const others = await one<{ n: string }>(
-        `SELECT count(*)::text AS n FROM workspace_members WHERE workspace_id=$1 AND role='owner' AND status='active' AND user_id<>$2`,
-        [workspaceId, userId],
-      );
-      if (Number(others?.n ?? 0) === 0) throw badRequest('A workspace needs at least one active owner');
+    if (target.role === 'owner' && (body.role || body.status)) throw forbidden('The owner role and status are protected');
+    if (body.customRoleId && !await one('SELECT 1 FROM custom_roles WHERE id=$1 AND workspace_id=$2', [body.customRoleId, workspaceId])) {
+      throw badRequest('Unknown company role');
     }
     if (body.role) await q('UPDATE workspace_members SET role=$1 WHERE workspace_id=$2 AND user_id=$3', [body.role, workspaceId, userId]);
     if (body.status) await q('UPDATE workspace_members SET status=$1 WHERE workspace_id=$2 AND user_id=$3', [body.status, workspaceId, userId]);
@@ -481,27 +481,73 @@ export default async function hierarchyRoutes(app: FastifyInstance) {
     if (body.capacityHoursDay !== undefined) await q('UPDATE workspace_members SET capacity_hours_day=$1 WHERE workspace_id=$2 AND user_id=$3', [body.capacityHoursDay, workspaceId, userId]);
     if (body.pointsPerSprint !== undefined) await q('UPDATE workspace_members SET points_per_sprint=$1 WHERE workspace_id=$2 AND user_id=$3', [body.pointsPerSprint, workspaceId, userId]);
     if (body.title !== undefined) await q('UPDATE workspace_members SET title=$1 WHERE workspace_id=$2 AND user_id=$3', [body.title, workspaceId, userId]);
+    if (body.status && body.status !== 'active') {
+      getIo()?.in(`user:${userId}`).disconnectSockets(true);
+      disconnectCollaborator(userId);
+    }
     return { ok: true };
   });
 
   app.post('/members/invite', { preHandler: [app.authenticate] }, async (req) => {
     const body = parse(
       z.object({
-        workspaceId: z.string().uuid(), email: z.string().email(), role: z.enum(['admin', 'member', 'guest']),
+        workspaceId: z.string().uuid(), email: z.string().trim().email(), role: z.enum(['admin', 'member', 'guest']),
         name: z.string().optional(),
       }),
       req.body,
     );
     const inviterRole = (await requireWorkspaceAccess(req.user.sub, body.workspaceId, 'full')).role;
-    const existing = await one<any>('SELECT id FROM users WHERE email=$1', [body.email]);
+    if (inviterRole !== 'owner' && inviterRole !== 'admin') throw forbidden('Company administrators only');
+    const existing = await one<any>('SELECT id FROM users WHERE email=$1 AND deleted_at IS NULL', [body.email.toLowerCase()]);
     if (!existing) throw badRequest('No YNK account with that email yet. Ask them to register first.');
-    await q(
+    const invited = await one(
       `INSERT INTO workspace_members (workspace_id, user_id, role, status)
        VALUES ($1,$2,$3,'invited')
-       ON CONFLICT (workspace_id, user_id) DO UPDATE SET role=EXCLUDED.role
-       WHERE workspace_members.role NOT IN ('owner') AND (workspace_members.role <> 'admin' OR $4::boolean)`,
-      [body.workspaceId, existing.id, body.role, inviterRole === 'owner'],
+       ON CONFLICT (workspace_id, user_id) DO NOTHING RETURNING user_id`,
+      [body.workspaceId, existing.id, body.role],
     );
+    if (!invited) throw badRequest('This user already has a membership or invitation');
+    return { ok: true };
+  });
+
+  app.get('/workspace-invitations', { preHandler: [app.authenticate] }, async (req) => q(
+    `SELECT w.id, w.name, m.role FROM workspace_members m JOIN workspaces w ON w.id=m.workspace_id
+     WHERE m.user_id=$1 AND m.status='invited' AND w.deleted_at IS NULL ORDER BY w.name`,
+    [req.user.sub],
+  ));
+
+  app.post('/workspace-invitations/:id/accept', { preHandler: [app.authenticate] }, async (req) => {
+    const id = uuidParam((req.params as any).id);
+    const accepted = await one(
+      `UPDATE workspace_members m SET status='active' FROM workspaces w
+       WHERE m.workspace_id=w.id AND w.deleted_at IS NULL AND m.workspace_id=$1
+         AND m.user_id=$2 AND m.status='invited' RETURNING m.workspace_id`,
+      [id, req.user.sub],
+    );
+    if (!accepted) throw notFound('Invitation not found');
+    return { id };
+  });
+
+  app.delete('/members/:userId', { preHandler: [app.authenticate] }, async (req) => {
+    const userId = uuidParam((req.params as any).userId);
+    const workspaceId = uuidParam((req.query as any).workspaceId);
+    if (userId === req.user.sub) throw forbidden('You cannot remove your own membership');
+    await tx(async (client) => {
+      const { rows: [removed] } = await client.query(
+        `DELETE FROM workspace_members target USING workspace_members actor
+         WHERE target.workspace_id=$1 AND target.user_id=$2 AND target.role<>'owner'
+           AND actor.workspace_id=$1 AND actor.user_id=$3 AND actor.status='active'
+           AND (actor.role='owner' OR (actor.role='admin' AND target.role<>'admin'))
+         RETURNING target.user_id`,
+        [workspaceId, userId, req.user.sub],
+      );
+      if (!removed) throw forbidden('This membership cannot be removed');
+      await client.query('DELETE FROM space_members m USING spaces s WHERE m.space_id=s.id AND s.workspace_id=$1 AND m.user_id=$2', [workspaceId, userId]);
+      await client.query('DELETE FROM channel_members m USING channels c WHERE m.channel_id=c.id AND c.workspace_id=$1 AND m.user_id=$2', [workspaceId, userId]);
+      await client.query('DELETE FROM task_assignees a USING tasks t WHERE a.task_id=t.id AND t.workspace_id=$1 AND a.user_id=$2', [workspaceId, userId]);
+    });
+    getIo()?.in(`user:${userId}`).disconnectSockets(true);
+    disconnectCollaborator(userId);
     return { ok: true };
   });
 

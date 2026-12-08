@@ -157,3 +157,12 @@ Caddyfile            Reverse proxy and SPA fallback
 - This build targets a single-machine, self-hosted deployment. Horizontal scaling needs external Postgres/Redis and shared storage — the code paths are already stateless apart from those services.
 - WebRTC huddles are real multi-peer calls: `POST /calls` creates a call session with ICE servers, then Socket.io relays `call:join`, `call:signal` (SDP offer/answer and ICE), `call:state`, `call:leave` and `call:end` through the `call:<id>` room. Media is peer-to-peer, newcomers offer to everyone already in the room, screen sharing swaps the video sender track, and recordings upload through `POST /calls/:id/recording`. Set `TURN_URL`, `TURN_USERNAME` and `TURN_PASSWORD` (or point at the bundled `ynk-coturn`) for peers behind strict NATs.
 - The web preview in this environment runs the demo adapter because Docker/Postgres are unavailable; server, schema and API are validated by typecheck and SQL parsing, not by a live database.
+
+## Company onboarding
+
+1. Open YNK, choose **Create an account**, and register with your work email. New accounts land on **Companies**. Choose **Create company** to start a workspace as its owner, or accept an invitation from an existing company.
+2. As platform administrator, open **Server admin → Company administrators**, or go directly to `/platform`. Select the buyer's company, enter the email on their registered account, and confirm **Grant company Admin**. This grants access to that company only. An existing owner keeps the owner role.
+3. In a company, open **Settings → Members & roles**. Company owners and admins can invite registered accounts by email. Staff sign in and open **Companies** to accept. Use the company picker to switch between accepted companies.
+4. Use the member's role menu to change their role. **Remove member** asks for confirmation and revokes company, space, and channel access. Owners are protected, and administrators cannot remove other administrators. An owner can remove an administrator. Use the assignee field in task quick add or the assignee picker in an existing task.
+
+Registration is controlled by `YNK_ALLOW_SIGNUP` on the API service. Invitations are shown in YNK and do not send email. No SMTP setup is required for in-app invitations. Share the site address and ask staff to register or sign in with the invited address. YNK does not verify mailbox ownership during registration. Verify the identity of the buyer or staff member separately before granting company access.

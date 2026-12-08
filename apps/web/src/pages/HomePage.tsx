@@ -9,7 +9,7 @@ import {
   ArrowRight, CalendarClock, FileText, GripVertical, MessageSquare, Plus, Sparkles,
   Sun, Timer, TrendingUp, Zap,
 } from 'lucide-react';
-import { useMe, useTask, useTasks, useTree } from '../lib/queries';
+import { useMe, useTask, useTasks, useTree, useWorkspace } from '../lib/queries';
 import { useApp } from '../store/app';
 import { api } from '../lib/api';
 import { Avatar, Badge, Button, EmptyState, Progress, Stat, StatusDot, Tabs } from '../components/ui';
@@ -41,6 +41,7 @@ function SortableLineUpItem({ task }: { task: Task }) {
 export function HomePage() {
   const navigate = useNavigate();
   const { data: tree } = useTree();
+  const { data: workspace } = useWorkspace();
   const firstList = tree?.spaces.flatMap((space) => space.lists)[0];
   const firstSpace = tree?.spaces[0];
   const { data: me } = useMe();
@@ -93,11 +94,11 @@ export function HomePage() {
           </div>
           <div className="flex items-center gap-2">
             <Button variant="outline" onClick={() => navigate('/dashboard')}><TrendingUp size={13} /> Dashboard</Button>
-            <Button variant="primary" disabled={!tree} onClick={() => navigate(firstList
+            {workspace?.role !== 'guest' && <Button variant="primary" disabled={!tree} onClick={() => navigate(firstList
               ? `/list/${firstList.id}?new=1`
               : firstSpace ? `/space/${firstSpace.id}?new=list` : '/settings?tab=spaces')}>
               <Plus size={13} /> New task
-            </Button>
+            </Button>}
           </div>
         </div>
 

@@ -7,7 +7,7 @@ import { promisify } from 'node:util';
 import { z } from 'zod';
 import { one, q, scalar } from '../db';
 import { env } from '../env';
-import { parse } from '../lib/http';
+import { notFound, parse, uuidParam } from '../lib/http';
 import { requireWorkspaceAccess } from '../lib/permissions';
 
 const exec = promisify(execFile);
@@ -229,6 +229,24 @@ export default async function adminRoutes(app: FastifyInstance) {
               (SELECT count(*) FROM tasks t WHERE t.workspace_id=w.id) AS tasks
        FROM workspaces w WHERE w.deleted_at IS NULL ORDER BY w.created_at`,
     );
+  });
+
+  app.post('/admin/workspaces/:id/admins', { preHandler: [app.authenticate] }, async (req) => {
+    await requireServerAdmin(req.user.sub);
+    const id = uuidParam((req.params as any).id);
+    const { email } = parse(z.object({ email: z.string().trim().email() }), req.body);
+    const member = await one(
+      `INSERT INTO workspace_members (workspace_id, user_id, role, status)
+       SELECT w.id, u.id, 'admin', 'active' FROM workspaces w CROSS JOIN users u
+       WHERE w.id=$1 AND w.deleted_at IS NULL AND u.email=$2 AND u.deleted_at IS NULL
+       ON CONFLICT (workspace_id, user_id) DO UPDATE
+       SET role=CASE WHEN workspace_members.role='owner' THEN workspace_members.role ELSE EXCLUDED.role END,
+           status='active'
+       RETURNING role, status`,
+      [id, email.toLowerCase()],
+    );
+    if (!member) throw notFound('Company or registered account not found');
+    return member;
   });
 
   app.post('/admin/cleanup', { preHandler: [app.authenticate] }, async (req) => {

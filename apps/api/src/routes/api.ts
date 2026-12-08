@@ -283,7 +283,7 @@ export default async function apiRoutes(app: FastifyInstance) {
   app.get('/export/csv', { preHandler: [app.authenticate] }, async (req) => {
     const { workspaceId, listId } = req.query as Record<string, string>;
     await requireWorkspaceAccess(req.user.sub, workspaceId, 'view');
-    const tasks = await listTasks({ workspaceId, listId, includeSubtasks: true, showClosed: true, limit: 2000 });
+    const tasks = await listTasks({ workspaceId, viewerId: req.user.sub, listId, includeSubtasks: true, showClosed: true, limit: 2000 });
     const header = 'id,title,status,priority,assignees,due_date,points,estimate_minutes,tags';
     const csv = [
       header,
@@ -475,7 +475,7 @@ export default async function apiRoutes(app: FastifyInstance) {
           ),
         }))),
         tasks: async (a: any) => {
-          const rows = await listTasks({ workspaceId: ws.id, includeSubtasks: true, limit: Math.min(Math.max(Number(a.limit ?? 100), 1), 500) });
+          const rows = await listTasks({ workspaceId: ws.id, viewerId: ctx.user.sub, includeSubtasks: true, limit: Math.min(Math.max(Number(a.limit ?? 100), 1), 500) });
           return rows.filter((t: any) => visible.includes(t.space_id)).map(shapeTask);
         },
       };
@@ -491,7 +491,7 @@ export default async function apiRoutes(app: FastifyInstance) {
       );
       if (!ws) return [];
       const visible = await visibleSpaceIds(ctx.user.sub, ws.workspace_id);
-      const rows = await listTasks({ workspaceId: ws.workspace_id, search: String(args.term).slice(0, 200), limit: 50 });
+      const rows = await listTasks({ workspaceId: ws.workspace_id, viewerId: ctx.user.sub, search: String(args.term).slice(0, 200), limit: 50 });
       return rows.filter((t: any) => visible.includes(t.space_id)).slice(0, 20).map(shapeTask);
     },
     updateTaskStatus: async (args: any, ctx: any) => {

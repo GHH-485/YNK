@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import type { PoolClient } from 'pg';
 import { one, q, tx } from './db';
 import { env } from './env';
 import { hashPassword } from './lib/auth';
@@ -11,13 +13,13 @@ const STATUS_TEMPLATE = [
   ['Closed', '#475569', 'closed'],
 ] as const;
 
-async function seedStatuses(workspaceId: string, spaceId: string) {
+async function seedStatuses(workspaceId: string, spaceId: string, client?: PoolClient) {
   for (const [index, [name, color, bucket]] of STATUS_TEMPLATE.entries()) {
-    await q(
-      `INSERT INTO statuses (workspace_id, scope_type, scope_id, name, color, bucket, position, is_default)
-       VALUES ($1,'space',$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING`,
-      [workspaceId, spaceId, name, color, bucket, index, index === 1],
-    );
+    const sql = `INSERT INTO statuses (workspace_id, scope_type, scope_id, name, color, bucket, position, is_default)
+                 VALUES ($1,'space',$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING`;
+    const values = [workspaceId, spaceId, name, color, bucket, index, index === 1];
+    if (client) await client.query(sql, values);
+    else await q(sql, values);
   }
 }
 
@@ -27,49 +29,54 @@ export async function provisionWorkspace(input: {
   demo?: boolean;
 }): Promise<any> {
   const slugBase = input.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'workspace';
-  const existingSlug = await one<any>('SELECT slug FROM workspaces WHERE slug LIKE $1', [`${slugBase}%`]);
-  const slug = existingSlug ? `${slugBase}-${Math.random().toString(36).slice(2, 6)}` : slugBase;
+  const workspace = await tx(async (client) => {
+    await client.query('SELECT pg_advisory_xact_lock(hashtext($1)::bigint)', [slugBase]);
+    const existingSlug = await client.query('SELECT 1 FROM workspaces WHERE slug=$1', [slugBase]);
+    const slug = existingSlug.rowCount ? `${slugBase}-${randomUUID()}` : slugBase;
 
-  const workspace = await one<any>(
-    `INSERT INTO workspaces (name, slug, owner_id, settings)
-     VALUES ($1,$2,$3,$4) RETURNING *`,
-    [
-      input.name, slug, input.ownerId,
-      JSON.stringify({
-        modules: { goals: true, docs: true, whiteboards: true, chat: true, ai: true, automations: true, time: true, sprints: true },
-        ai: { provider: 'ollama', chat_model: env.OLLAMA_CHAT_MODEL, embed_model: env.OLLAMA_EMBED_MODEL },
-        notifications: { digest: 'daily', desktop: true },
-        security: { require2fa: false },
-        branding: { productName: 'YNK' },
-      }),
-    ],
-  );
-  const workspaceId = workspace!.id as string;
+    const { rows: [company] } = await client.query(
+      `INSERT INTO workspaces (name, slug, owner_id, settings)
+       VALUES ($1,$2,$3,$4) RETURNING *`,
+      [
+        input.name, slug, input.ownerId,
+        JSON.stringify({
+          modules: { goals: true, docs: true, whiteboards: true, chat: true, ai: true, automations: true, time: true, sprints: true },
+          ai: { provider: 'ollama', chat_model: env.OLLAMA_CHAT_MODEL, embed_model: env.OLLAMA_EMBED_MODEL },
+          notifications: { digest: 'daily', desktop: true },
+          security: { require2fa: false },
+          branding: { productName: 'YNK' },
+        }),
+      ],
+    );
+    const workspaceId = company.id as string;
 
-  await q(
-    `INSERT INTO workspace_members (workspace_id, user_id, role, status, title)
-     VALUES ($1,$2,'owner','active','Workspace owner') ON CONFLICT DO NOTHING`,
-    [workspaceId, input.ownerId],
-  );
+    await client.query(
+      `INSERT INTO workspace_members (workspace_id, user_id, role, status, title)
+       VALUES ($1,$2,'owner','active','Workspace owner') ON CONFLICT DO NOTHING`,
+      [workspaceId, input.ownerId],
+    );
 
-  if (!input.demo) {
-    const space = await one<any>(
+    if (input.demo) return company;
+
+    const { rows: [space] } = await client.query(
       `INSERT INTO spaces (workspace_id, name, key, icon, color, created_by) VALUES ($1,'General','GEN','layers','#6366f1',$2) RETURNING *`,
       [workspaceId, input.ownerId],
     );
-    await seedStatuses(workspaceId, space!.id);
-    const list = await one<any>(
+    await seedStatuses(workspaceId, space.id, client);
+    const { rows: [list] } = await client.query(
       `INSERT INTO lists (workspace_id, space_id, name, created_by) VALUES ($1,$2,'My first list',$3) RETURNING *`,
-      [workspaceId, space!.id, input.ownerId],
+      [workspaceId, space.id, input.ownerId],
     );
-    await q(
+    await client.query(
       `INSERT INTO views (workspace_id, scope_type, scope_id, name, view_type, config, is_default, created_by)
        VALUES ($1,'list',$2,'List','list','{"group_by":"status"}'::jsonb,true,$3),
               ($1,'list',$2,'Board','board','{"group_by":"status"}'::jsonb,false,$3)`,
-      [workspaceId, list!.id, input.ownerId],
+      [workspaceId, list.id, input.ownerId],
     );
-    return { ...workspace, spaces: [space], lists: [list] };
-  }
+    return { ...company, spaces: [space], lists: [list] };
+  });
+  if (!input.demo) return workspace;
+  const workspaceId = workspace.id as string;
 
   // ── Demo team ─────────────────────────────────────────────────────────────
   const demoPassword = await hashPassword('demo1234');

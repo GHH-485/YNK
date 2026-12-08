@@ -64,6 +64,7 @@ export interface CustomFieldValue {
 }
 
 export interface Task {
+  canEdit?: boolean;
   id: number;
   custom_id?: string | null;
   title: string;
@@ -201,6 +202,7 @@ export interface Folder {
 }
 
 export interface Space {
+  space_perm?: 'view' | 'comment' | 'edit' | 'full' | null;
   id: string;
   name: string;
   key: string;

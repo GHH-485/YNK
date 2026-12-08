@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ArrowRight, Check, KeyRound, Loader2, Lock, Mail, ShieldCheck, Sparkles } from 'lucide-react';
-import { api, isDemo } from '../lib/api';
+import { api, isDemo, registerAccount } from '../lib/api';
 import { Button, Field } from '../components/ui';
 import { cn } from '../lib/utils';
 
@@ -13,12 +13,19 @@ export function LoginPage() {
   const [needTotp, setNeedTotp] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [registering, setRegistering] = useState(false);
+  const [name, setName] = useState('');
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setLoading(true);
     try {
+      if (registering) {
+        await registerAccount(name.trim(), email.trim(), password);
+        window.location.assign('/companies');
+        return;
+      }
       await api.login(email, password, totp || undefined);
       // Re-run the bootstrap against the authenticated API instead of routing
       // into the session guard with stale auth state.
@@ -76,8 +83,7 @@ export function LoginPage() {
             <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-brand text-sm font-black text-brand-ink">Y</span>
             <span className="text-sm font-semibold">YNK</span>
           </div>
-          <h1 className="text-xl font-semibold tracking-tight">Sign in to your workspace</h1>
-          <p className="mt-1 text-xs text-muted">Use the owner account seeded by docker compose, or an invited member.</p>
+          <h1 className="text-xl font-semibold tracking-tight">{registering ? 'Create your account' : 'Sign in to YNK'}</h1>
 
           {isDemo() && (
             <div className="mt-4 rounded-lg border border-brand/25 bg-brand/10 p-2.5 text-2xs text-muted">
@@ -87,6 +93,11 @@ export function LoginPage() {
           )}
 
           <form onSubmit={submit} className="mt-5 space-y-3">
+            {registering && (
+              <label className="block text-xs">Full name
+                <input className="input mt-1" value={name} onChange={(event) => setName(event.target.value)} required maxLength={120} autoComplete="name" />
+              </label>
+            )}
             <Field label="Work email">
               <div className="relative">
                 <Mail size={13} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-faint" />
@@ -109,13 +120,14 @@ export function LoginPage() {
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   required
-                  autoComplete="current-password"
+                  autoComplete={registering ? 'new-password' : 'current-password'}
+                  minLength={registering ? 8 : undefined}
                   className="input pl-8"
                   placeholder="••••••••"
                 />
               </div>
             </Field>
-            {needTotp && (
+            {needTotp && !registering && (
               <Field label="Two-factor code" hint="Six digits from your authenticator app">
                 <div className="relative">
                   <KeyRound size={13} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-faint" />
@@ -134,10 +146,16 @@ export function LoginPage() {
 
             <Button type="submit" variant="primary" className="w-full" disabled={loading}>
               {loading ? <Loader2 size={13} className="animate-spin" /> : null}
-              {isDemo() ? 'Enter demo workspace' : 'Sign in'}
+              {registering ? 'Create account' : isDemo() ? 'Enter demo workspace' : 'Sign in'}
               <ArrowRight size={13} />
             </Button>
           </form>
+          {!isDemo() && <button className="mt-3 text-xs text-brand" type="button" onClick={() => {
+            setRegistering(!registering);
+            setError(null);
+            setPassword('');
+            setNeedTotp(false);
+          }}>{registering ? 'Back to sign in' : 'Create an account'}</button>}
 
           <div className="mt-5 flex items-center gap-2 text-2xs text-faint">
             <div className="h-px flex-1 bg-line" />

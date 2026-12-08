@@ -112,6 +112,7 @@ export default async function viewRoutes(app: FastifyInstance) {
     const config = view.config ?? {};
     const tasks = await listTasks({
       workspaceId: view.workspace_id,
+      viewerId: req.user.sub,
       listId,
       folderId,
       spaceId,

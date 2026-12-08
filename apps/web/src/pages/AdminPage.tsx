@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
   Activity, AlertTriangle, Database, HardDrive, RefreshCw, Server, Shield, Trash2, Users,
@@ -66,6 +67,7 @@ export function AdminPage() {
             <p className="text-2xs text-faint">Self-hosted telemetry from this YNK instance — no external service required</p>
           </div>
           <div className="ml-auto flex items-center gap-1.5">
+            <Link className="btn btn-outline" to="/platform">Company administrators</Link>
             <Badge color="#22c55e" dot>uptime {fmtDuration(system.uptimeSeconds ?? 0)}</Badge>
             <Button variant="outline" size="sm" loading={busy === 'cleanup'} onClick={() => run('cleanup')}><Trash2 size={12} /> Cleanup</Button>
             <Button variant="primary" size="sm" loading={busy === 'backup'} onClick={() => run('backup')}><Database size={12} /> Run backup</Button>

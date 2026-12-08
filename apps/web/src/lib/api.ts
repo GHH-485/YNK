@@ -25,6 +25,35 @@ let workspaceId = localStorage.getItem(WORKSPACE_KEY) ?? 'ws1';
 export const isDemo = () => demoMode;
 export const currentWorkspaceId = () => workspaceId;
 
+type Company = { id: string; name: string; role?: string };
+
+export function selectCompany(id: string) {
+  workspaceId = id;
+  if (id) localStorage.setItem(WORKSPACE_KEY, id);
+  else localStorage.removeItem(WORKSPACE_KEY);
+}
+
+export const companies = {
+  list: () => request<Company[]>('/workspaces'),
+  invitations: () => request<Company[]>('/workspace-invitations'),
+  accept: (id: string) => request<{ id: string }>(`/workspace-invitations/${id}/accept`, { method: 'POST' }),
+  create: (name: string) => request<Company>('/workspaces', { method: 'POST', body: JSON.stringify({ name }) }),
+  removeMember: (userId: string) => request(`/members/${userId}?workspaceId=${workspaceId}`, { method: 'DELETE' }),
+  platformList: () => request<Company[]>('/admin/workspaces'),
+  promoteAdmin: (id: string, email: string) => request<{ role: string }>(`/admin/workspaces/${id}/admins`, {
+    method: 'POST', body: JSON.stringify({ email }),
+  }),
+};
+
+export async function registerAccount(name: string, email: string, password: string) {
+  const session = await request<{ accessToken: string; refreshToken: string }>('/auth/register', {
+    method: 'POST', body: JSON.stringify({ name, email, password }),
+  }, false);
+  selectCompany('');
+  setToken(session.accessToken);
+  localStorage.setItem('ynk.refreshToken', session.refreshToken);
+}
+
 export interface TaskQuery {
   listId?: string;
   spaceId?: string;
@@ -40,7 +69,7 @@ export interface YnkApi {
   init: () => Promise<{ demo: boolean; user?: any; workspace?: any }>;
   login: (email: string, password: string, totp?: string) => Promise<any>;
   logout: () => Promise<void>;
-  me: () => Promise<User & { timezone?: string | null }>;
+  me: () => Promise<User & { timezone?: string | null; isServerAdmin?: boolean }>;
   workspace: () => Promise<typeof DEMO_WORKSPACE>;
   tree: () => Promise<TreeResponse>;
   users: () => Promise<User[]>;
@@ -316,12 +345,14 @@ function parseStamp(name: string): string | undefined {
 const realApi: YnkApi = {
   init: async () => {
     const res = await fetch('/api/health', { signal: AbortSignal.timeout(1500) }).catch(() => null);
+    if (!res?.ok && getToken()) throw new Error('The YNK API is unavailable. Try again when the service is online.');
     if (!res?.ok) return { demo: true };
     if (!getToken()) return { demo: false };
     try {
       const me = await request<any>('/auth/me');
-      workspaceId = me.workspaces?.[0]?.id ?? workspaceId;
-      return { demo: false, user: me.user, workspace: me.workspaces?.[0] };
+      const selected = me.workspaces?.find((company: Company) => company.id === workspaceId) ?? me.workspaces?.[0];
+      selectCompany(selected?.id ?? '');
+      return { demo: false, user: me.user, workspace: selected };
     } catch {
       return { demo: false };
     }
@@ -330,13 +361,13 @@ const realApi: YnkApi = {
     const res = await request<any>('/auth/login', { method: 'POST', body: JSON.stringify({ email, password, totp }) });
     setToken(res.accessToken);
     localStorage.setItem('ynk.refreshToken', res.refreshToken);
-    workspaceId = res.workspaces?.[0]?.id ?? workspaceId;
-    localStorage.setItem(WORKSPACE_KEY, workspaceId);
+    selectCompany(res.workspaces?.[0]?.id ?? '');
     return res;
   },
   logout: async () => {
     await request('/auth/logout', { method: 'POST' }).catch(() => undefined);
     setToken(null);
+    selectCompany('');
     localStorage.removeItem('ynk.refreshToken');
   },
   me: async () => {
@@ -344,7 +375,7 @@ const realApi: YnkApi = {
     return res.user;
   },
   workspace: async () => {
-    return request<any>(`/workspaces/current`);
+    return request<any>('/workspaces/current', { headers: { 'x-ynk-workspace': workspaceId } });
   },
   tree: async () => {
     const raw = await request<any>(`/workspaces/${workspaceId}/tree`);

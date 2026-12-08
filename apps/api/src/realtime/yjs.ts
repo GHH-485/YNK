@@ -166,6 +166,12 @@ async function handleConnection(conn: WebSocket, roomName: string) {
   conn.on('error', cleanup);
 }
 
+const collaboratorSockets = new Map<string, Set<WebSocket>>();
+
+export function disconnectCollaborator(userId: string) {
+  for (const socket of collaboratorSockets.get(userId) ?? []) socket.terminate();
+}
+
 export function attachYjs(server: HttpServer) {
   const wss = new WebSocketServer({ noServer: true });
 
@@ -202,6 +208,13 @@ export function attachYjs(server: HttpServer) {
       if ((rooms.get(room)?.conns.size ?? 0) >= 100) throw new Error('Room is full');
 
       wss.handleUpgrade(request, socket, head, (ws) => {
+        const sockets = collaboratorSockets.get(claims.sub) ?? new Set<WebSocket>();
+        sockets.add(ws);
+        collaboratorSockets.set(claims.sub, sockets);
+        ws.once('close', () => {
+          sockets.delete(ws);
+          if (!sockets.size) collaboratorSockets.delete(claims.sub);
+        });
         handleConnection(ws, room).catch((err) => {
           console.warn('[yjs] connection failed', err.message);
           ws.close();

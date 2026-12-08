@@ -218,7 +218,7 @@ export function Sidebar() {
             <MenuItem icon={Users} onClick={() => navigate('/settings?tab=members')}>Invite people</MenuItem>
             <MenuItem icon={Shield} onClick={() => navigate('/admin')}>Server admin</MenuItem>
             <div className="divider my-1" />
-            <MenuItem icon={Plus} onClick={() => navigate('/settings?tab=workspaces')}>Create workspace</MenuItem>
+            <MenuItem icon={Plus} onClick={() => navigate('/companies')}>Switch or create company</MenuItem>
           </Menu>
           <button className="icon-btn md:hidden" onClick={() => setMobileOpen(false)}><X size={15} /></button>
         </div>

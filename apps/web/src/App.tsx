@@ -13,6 +13,8 @@ import { WhiteboardPage } from './pages/WhiteboardPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { AdminPage } from './pages/AdminPage';
 import { LoginPage } from './pages/LoginPage';
+import { CompaniesPage } from './pages/CompaniesPage';
+import { PlatformCompaniesPage } from './pages/PlatformCompaniesPage';
 import { Button, Spinner } from './components/ui';
 import { api, initApi, isDemo } from './lib/api';
 
@@ -29,6 +31,7 @@ export default function App() {
   const location = useLocation();
   const [ready, setReady] = useState(false);
   const [needsLogin, setNeedsLogin] = useState(false);
+  const [needsCompany, setNeedsCompany] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -37,6 +40,7 @@ export default function App() {
       .then((result) => {
         if (!alive) return;
         setNeedsLogin(!result.demo && !result.user);
+        setNeedsCompany(!result.demo && !result.workspace);
         setReady(true);
       })
       .catch((err) => {
@@ -61,11 +65,13 @@ export default function App() {
   return (
     <Routes>
       <Route path="/login" element={<LoginPage />} />
+      <Route path="/companies" element={needsLogin ? <Navigate to="/login" replace /> : isDemo() ? <Navigate to="/" replace /> : <CompaniesPage />} />
+      <Route path="/platform" element={needsLogin ? <Navigate to="/login" replace /> : <PlatformCompaniesPage />} />
       <Route
         element={
           needsLogin && !isDemo()
             ? <Navigate to="/login" replace />
-            : <Shell />
+            : needsCompany ? <Navigate to="/companies" replace /> : <Shell />
         }
       >
         <Route path="/" element={<HomePage />} />

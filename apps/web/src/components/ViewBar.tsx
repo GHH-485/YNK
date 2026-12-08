@@ -55,7 +55,7 @@ export function ViewBar({
   setFilters: (f: Filters) => void;
   statuses: Status[];
   members: User[];
-  onCreate: (title: string) => void;
+  onCreate: (title: string, assigneeId?: string) => Promise<boolean>;
   selectedCount: number;
   onClearSelection: () => void;
   onBulkStatus: (statusId: string) => void;
@@ -67,7 +67,19 @@ export function ViewBar({
   setSort: (value: TaskSort) => void;
 }) {
   const [quickTitle, setQuickTitle] = useState('');
+  const [assigneeId, setAssigneeId] = useState('');
+  const [creating, setCreating] = useState(false);
   const activeFilters = Object.values(filters).filter(Boolean).length + (showClosed ? 1 : 0);
+
+  const create = async (title: string) => {
+    if (creating || !title.trim()) return;
+    setCreating(true);
+    try {
+      if (await onCreate(title.trim(), assigneeId || undefined)) setQuickTitle('');
+    } finally {
+      setCreating(false);
+    }
+  };
 
   return (
     <div className="border-b border-line bg-surface/60">
@@ -205,27 +217,32 @@ export function ViewBar({
             className="w-[260px]"
             trigger={<Button size="sm" variant="primary"><Plus size={13} /> New task</Button>}
           >
+            <form onSubmit={(event) => { event.preventDefault(); void create(quickTitle); }}>
             <p className="mb-1.5 text-2xs font-semibold uppercase tracking-wider text-faint">Quick add</p>
             <input
               autoFocus
               value={quickTitle}
               onChange={(e) => setQuickTitle(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && quickTitle.trim()) {
-                  onCreate(quickTitle.trim());
-                  setQuickTitle('');
-                }
-              }}
               placeholder="Task title, press Enter"
               className="input"
             />
+            <label className="mt-2 block text-xs text-muted">Assignee
+              <select aria-label="Assignee" className="input mt-1" value={assigneeId} onChange={(event) => setAssigneeId(event.target.value)}>
+                <option value="">Unassigned</option>
+                {members.filter((member) => !member.status || member.status === 'active').map((member) => (
+                  <option key={member.id} value={member.id}>{member.name}</option>
+                ))}
+              </select>
+            </label>
+            <Button type="submit" className="mt-2" size="sm" variant="primary" loading={creating} disabled={!quickTitle.trim()}>Create task</Button>
             <div className="mt-2 flex flex-wrap gap-1">
               {['Design review', 'Bug: login loop', 'Write launch post'].map((t) => (
-                <button key={t} onClick={() => { onCreate(t); setQuickTitle(''); }} className="rounded-full border border-line px-1.5 py-0.5 text-2xs text-muted hover:border-brand/40 hover:text-brand">
+                <button type="button" key={t} disabled={creating} onClick={() => void create(t)} className="rounded-full border border-line px-1.5 py-0.5 text-2xs text-muted hover:border-brand/40 hover:text-brand">
                   {t}
                 </button>
               ))}
             </div>
+            </form>
           </Popover>
         </div>
       )}

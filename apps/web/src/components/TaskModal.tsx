@@ -142,6 +142,20 @@ export function TaskModal() {
     invalidate('task');
   };
 
+  if (task?.canEdit === false) return (
+    <Modal open onClose={() => openTask(null)} width="max-w-xl">
+      <div className="space-y-3 p-4">
+        <div className="flex items-start justify-between gap-2">
+          <h2 className="break-words text-lg font-semibold">{task.title}</h2>
+          <IconButton icon={X} label="Close" onClick={() => openTask(null)} />
+        </div>
+        <p className="text-xs text-muted">{task.status_name} · Read-only access</p>
+        {task.description_text && <p className="whitespace-pre-wrap break-words text-sm">{task.description_text}</p>}
+        {task.assignees.length > 0 && <p className="text-xs text-muted">Assigned to {task.assignees.map((assignee) => assignee.name).join(', ')}</p>}
+      </div>
+    </Modal>
+  );
+
   return (
     <Modal open onClose={() => openTask(null)} width="max-w-5xl" className="max-h-[92vh] overflow-hidden">
       {isLoading || !task ? (
@@ -509,7 +523,7 @@ export function TaskModal() {
                         {a.name}
                       </span>
                     ))}
-                    <AssigneePicker selected={assigneeIds} users={members} onChange={(ids) => patch({ assignees: ids })}>
+                    <AssigneePicker selected={assigneeIds} users={members.filter((member) => !member.status || member.status === 'active')} onChange={(ids) => patch({ assignees: ids })}>
                       <button className="flex h-5 w-5 items-center justify-center rounded-full border border-dashed border-faint text-faint hover:border-brand hover:text-brand">
                         <Plus size={11} />
                       </button>

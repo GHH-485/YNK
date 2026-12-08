@@ -12,7 +12,7 @@ import { forbidden } from '../lib/http';
 import { provisionWorkspace } from '../bootstrap';
 
 const loginSchema = z.object({
-  email: z.string().email(),
+  email: z.string().trim().email(),
   password: z.string().min(1),
   totp: z.string().optional(),
 });
@@ -27,7 +27,7 @@ export default async function authRoutes(app: FastifyInstance) {
     const acct = body.email.toLowerCase();
     // Per-ACCOUNT lockout on top of the per-IP limit: guessing from many IPs still hits this wall.
     await assertNotLocked('login', acct, 8);
-    const user = await one<any>('SELECT * FROM users WHERE email=$1 AND deleted_at IS NULL', [body.email]);
+    const user = await one<any>('SELECT * FROM users WHERE email=$1 AND deleted_at IS NULL', [acct]);
     // Always run a password hash, even for unknown emails, so response time does not reveal which accounts exist.
     const passwordOk = await verifyPassword(body.password, user?.password_hash ?? (await getDummyHash()));
     if (!user || !passwordOk) {
@@ -50,7 +50,7 @@ export default async function authRoutes(app: FastifyInstance) {
     const workspaces = await q(
       `SELECT w.id, w.name, w.slug, w.logo_url, m.role FROM workspaces w
        JOIN workspace_members m ON m.workspace_id=w.id
-       WHERE m.user_id=$1 AND w.deleted_at IS NULL ORDER BY w.created_at`, [user.id],
+       WHERE m.user_id=$1 AND m.status='active' AND w.deleted_at IS NULL ORDER BY w.created_at`, [user.id],
     );
     return {
       ...tokens,
@@ -66,8 +66,9 @@ export default async function authRoutes(app: FastifyInstance) {
   app.post('/auth/register', { config: { rateLimit: { max: 10, timeWindow: '1 hour' } } }, async (req) => {
     const body = parse(
       z.object({
-        email: z.string().email().max(254), password: z.string().min(8).max(200), name: z.string().min(1).max(120),
-        workspaceName: z.string().max(120).optional(), inviteToken: z.string().max(200).optional(),
+        email: z.string().trim().email().max(254).transform((email) => email.toLowerCase()),
+        password: z.string().min(8).max(200), name: z.string().trim().min(1).max(120),
+        workspaceName: z.string().trim().min(1).max(120).optional(),
       }),
       req.body,
     );
@@ -91,13 +92,13 @@ export default async function authRoutes(app: FastifyInstance) {
       await provisionWorkspace({
         ownerId: user.id,
         name: body.workspaceName ?? env.YNK_BOOTSTRAP_WORKSPACE,
-        demo: true,
+        demo: false,
       });
     }
     const tokens = await createSession(user.id, { userAgent: req.headers['user-agent'], ip: req.ip });
     const workspaces = await q(
       `SELECT w.id, w.name, w.slug, m.role FROM workspaces w JOIN workspace_members m ON m.workspace_id=w.id
-       WHERE m.user_id=$1`, [user.id],
+       WHERE m.user_id=$1 AND m.status='active' AND w.deleted_at IS NULL`, [user.id],
     );
     return { ...tokens, user: { id: user.id, email: user.email, name: user.name }, workspaces };
   });
@@ -122,7 +123,7 @@ export default async function authRoutes(app: FastifyInstance) {
     const workspaces = await q<any>(
       `SELECT w.id, w.name, w.slug, w.logo_url, w.accent_color, m.role
        FROM workspaces w JOIN workspace_members m ON m.workspace_id=w.id
-       WHERE m.user_id=$1 AND w.deleted_at IS NULL ORDER BY w.created_at`, [req.user.sub],
+       WHERE m.user_id=$1 AND m.status='active' AND w.deleted_at IS NULL ORDER BY w.created_at`, [req.user.sub],
     );
     return {
       user: {

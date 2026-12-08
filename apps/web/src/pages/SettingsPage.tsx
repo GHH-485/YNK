@@ -1,12 +1,12 @@
 import { useEffect, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
   Bell, Bot, Building2, Check, Cloud, Copy, CreditCard, Database, FileText, Github,
   Globe, KeyRound, Layers, Link2, Lock, Mail, Plus, Shield, ShieldCheck, Slack,
   Sparkles, Trash2, User as UserIcon, Users, Zap,
 } from 'lucide-react';
-import { api } from '../lib/api';
+import { api, companies, isDemo } from '../lib/api';
 import { useInvalidate, useMe, useMembers, useTree, useWorkspace } from '../lib/queries';
 import { useApp } from '../store/app';
 import {
@@ -58,6 +58,7 @@ export function SettingsPage() {
   const { data: members = [] } = useMembers();
   const { data: me } = useMe();
   const myRole = members.find((member) => member.id === me?.id)?.role;
+  const manageMembers = myRole === 'owner' || myRole === 'admin';
   const { data: tree } = useTree();
   const { data: aiStatus } = useQuery({ queryKey: ['ai-status'], queryFn: () => api.ai.status() });
   const invalidate = useInvalidate();
@@ -196,7 +197,7 @@ export function SettingsPage() {
               <Header
                 title="Members & roles"
                 description="Role-based access control applies to workspaces, spaces, lists and API keys."
-                action={<Button variant="primary" size="sm" onClick={() => setInvite({ ...invite, open: true })}><Plus size={12} /> Invite people</Button>}
+                action={manageMembers ? <Button variant="primary" size="sm" onClick={() => setInvite({ ...invite, open: true })}><Plus size={12} /> Invite people</Button> : undefined}
               />
               {invite.open && (
                 <div className="rounded-xl border border-brand/30 bg-surface p-3">
@@ -210,11 +211,9 @@ export function SettingsPage() {
                     </Field>
                     <Button size="sm" variant="primary" disabled={!invite.email} onClick={async () => {
                       try {
-                        const result = await api.membersInvite(invite.email.trim(), invite.role);
+                        await api.membersInvite(invite.email.trim(), invite.role);
                         invalidate('members');
-                        flash(result?.tempPassword
-                          ? `Invite created. Temporary password: ${result.tempPassword}`
-                          : `Invite saved for ${invite.email} as ${invite.role}.`);
+                        flash(`Invitation saved for ${invite.email}. They can accept it on Companies after signing in.`);
                         setInvite({ open: false, email: '', role: 'member' });
                       } catch (err) {
                         flash(err instanceof Error ? err.message : 'Invite failed');
@@ -248,7 +247,7 @@ export function SettingsPage() {
                           </div>
                         </td>
                         <td className="px-3 py-2">
-                          {member.role === 'owner' || (myRole !== 'owner' && (myRole !== 'admin' || member.role === 'admin')) ? (
+                          {member.id === me?.id || member.role === 'owner' || (myRole !== 'owner' && (myRole !== 'admin' || member.role === 'admin')) ? (
                             <Badge color="#a78bfa">{parseRole(member)}</Badge>
                           ) : (
                             <Menu
@@ -278,7 +277,18 @@ export function SettingsPage() {
                         <td className="px-3 py-2 text-2xs text-muted">{member.capacity_hours_day ?? 8}h / day</td>
                         <td className="px-3 py-2"><span className={cn('text-2xs', member.status === 'active' ? 'text-success' : 'text-muted')}>{member.status ?? 'active'}</span></td>
                         <td className="px-3 py-2 text-right">
-                          <IconButton icon={Lock} label="Manage access" className="h-6 w-6" onClick={() => flash('Member permissions are enforced by the API using workspace and list roles.')} />
+                          {!isDemo() && member.id !== me?.id && member.role !== 'owner' &&
+                            (myRole === 'owner' || (myRole === 'admin' && member.role !== 'admin')) &&
+                            <Button size="sm" variant="danger" onClick={async () => {
+                              if (!window.confirm(`Remove ${member.name} from this company?`)) return;
+                              try {
+                                await companies.removeMember(member.id);
+                                invalidate('members', 'tasks', 'task', 'tree');
+                                flash('Company membership removed.');
+                              } catch (error) {
+                                flash(error instanceof Error ? error.message : 'Could not remove member.');
+                              }
+                            }}>Remove member</Button>}
                         </td>
                       </tr>
                     ))}
@@ -597,7 +607,7 @@ export function SettingsPage() {
 
           {active === 'workspaces' && (
             <section className="space-y-3">
-              <Header title="Workspaces" description="One instance can host multiple isolated workspaces." action={<Button size="sm" variant="primary"><Plus size={12} /> Create workspace</Button>} />
+              <Header title="Workspaces" description="One instance can host multiple isolated workspaces." action={<Link className="btn btn-primary" to="/companies">Manage companies</Link>} />
               <div className="rounded-xl border border-line bg-surface p-3">
                 <div className="flex items-center gap-2">
                   <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-brand/15 text-brand"><Building2 size={15} /></span>

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { ChevronRight, Lock, MoreHorizontal, Plus, Share2, Sparkles, Users } from 'lucide-react';
-import { keys, useCreateTask, useMembers, useTasks, useTree } from '../lib/queries';
+import { keys, useCreateTask, useMembers, useTasks, useTree, useWorkspace } from '../lib/queries';
 import { useUpdateTask } from '../lib/queries';
 import { useApp } from '../store/app';
 import { ViewBar, type Filters, type TaskSort } from '../components/ViewBar';
@@ -29,6 +29,7 @@ export function WorkspacePage({ scope }: { scope: 'list' | 'space' | 'folder' | 
   const queryClient = useQueryClient();
   const scopeId = scope === 'everything' ? 'everything' : params.id ?? '';
   const { data: tree, isLoading } = useTree();
+  const { data: workspace } = useWorkspace();
   const { data: members = [] } = useMembers();
   const setViewPref = useApp((s) => s.setActiveView);
   const activeViewPref = useApp((s) => s.activeViewByScope[scopeId]);
@@ -51,6 +52,7 @@ export function WorkspacePage({ scope }: { scope: 'list' | 'space' | 'folder' | 
   const folder = tree?.spaces.flatMap((s) => s.folders).find((f) => f.id === scopeId);
   const newListOpen = scope === 'space' && !!space && searchParams.get('new') === 'list';
   const listSpace = space ?? tree?.spaces[0];
+  const canEdit = !!workspace && (workspace.role !== 'guest' || space?.space_perm === 'edit' || space?.space_perm === 'full');
   const statuses = (list?.statuses?.length ? list.statuses : space?.lists[0]?.statuses) ?? FALLBACK_STATUSES;
 
   const query = useMemo(
@@ -125,13 +127,17 @@ export function WorkspacePage({ scope }: { scope: 'list' | 'space' | 'folder' | 
     setViewPref(scopeId, next);
   };
 
-  const handleCreate = async (title: string, statusId?: string) => {
+  const handleCreate = async (title: string, statusId?: string, assigneeId?: string) => {
+    if (!canEdit) {
+      setCreateError('Company editing permission is unavailable.');
+      return false;
+    }
     const targetList = scope === 'list' ? list
       : scope === 'folder' ? tree?.spaces.flatMap((item) => item.lists).find((item) => item.folder_id === scopeId)
       : scope === 'space' ? space?.lists[0] : tree?.spaces.flatMap((item) => item.lists)[0];
     if (!targetList) {
       navigate(listSpace ? `/space/${listSpace.id}?new=list` : '/settings?tab=spaces');
-      return;
+      return false;
     }
     setCreateError('');
     try {
@@ -139,11 +145,13 @@ export function WorkspacePage({ scope }: { scope: 'list' | 'space' | 'folder' | 
         listId: targetList.id,
         title,
         statusId: targetList.statuses.some((status) => status.id === statusId) ? statusId : undefined,
-        fields: { priority: 'normal' },
+        fields: { priority: 'normal', ...(assigneeId ? { assignees: [assigneeId] } : {}) },
       });
       openTask(created.id);
+      return true;
     } catch (error) {
       setCreateError(error instanceof Error ? error.message : 'Could not create task.');
+      return false;
     }
   };
 
@@ -168,6 +176,16 @@ export function WorkspacePage({ scope }: { scope: 'list' | 'space' | 'folder' | 
   }, [filtered, members]);
 
   const overdue = filtered.filter((t) => t.due_date && !t.completed_at && new Date(t.due_date) < new Date()).length;
+
+  if (workspace?.role === 'guest' && !canEdit) return (
+    <section className="h-full overflow-y-auto p-4">
+      <h1 className="text-lg font-semibold">{title}</h1>
+      <p className="mb-3 text-xs text-muted">Read-only access</p>
+      {tasksLoading ? <Spinner /> : tasks.length === 0 ? <p className="text-sm text-muted">No tasks.</p> : tasks.map((task) => (
+        <button key={task.id} className="block w-full rounded p-2 text-left text-sm hover:bg-surface" onClick={() => openTask(task.id)}>{task.title}</button>
+      ))}
+    </section>
+  );
 
   return (
     <div className="flex h-full flex-col">
@@ -226,7 +244,7 @@ export function WorkspacePage({ scope }: { scope: 'list' | 'space' | 'folder' | 
         setFilters={setFilters}
         statuses={statuses}
         members={members}
-        onCreate={handleCreate}
+        onCreate={(title, assigneeId) => handleCreate(title, undefined, assigneeId)}
         selectedCount={selected.length}
         onClearSelection={clearSelected}
         onBulkStatus={(statusId) => {

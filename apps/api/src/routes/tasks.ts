@@ -2,7 +2,7 @@ import { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { one, q } from '../db';
 import { badRequest, intParam, notFound, parse, uuidParam } from '../lib/http';
-import { requireScopeAccess, requireTaskAccess } from '../lib/permissions';
+import { atLeast, requireScopeAccess, requireTaskAccess } from '../lib/permissions';
 import {
   applyTaskPatch, createTask, fetchTask, listTasks, softDeleteTask,
 } from '../lib/tasks';
@@ -24,6 +24,7 @@ export default async function taskRoutes(app: FastifyInstance) {
 
     const tasks = await listTasks({
       workspaceId,
+      viewerId: req.user.sub,
       listId: query.listId,
       spaceId: query.spaceId,
       folderId: query.folderId,
@@ -79,7 +80,7 @@ export default async function taskRoutes(app: FastifyInstance) {
 
   app.get('/tasks/:id', { preHandler: [app.authenticate] }, async (req) => {
     const id = intParam((req.params as any).id);
-    const { task } = await requireTaskAccess(req.user.sub, id, 'view');
+    const { task, access } = await requireTaskAccess(req.user.sub, id, 'view');
     const full = await fetchTask(id);
     const fields = await q<any>(
       `SELECT id, name, field_type, config FROM custom_field_defs
@@ -95,7 +96,7 @@ export default async function taskRoutes(app: FastifyInstance) {
        ORDER BY c.created_at`,
       [String(id)],
     );
-    return { ...full, fieldDefs: fields, comments };
+    return { ...full, fieldDefs: fields, comments, canEdit: atLeast(access.access, 'edit') };
   });
 
   app.patch('/tasks/:id', { preHandler: [app.authenticate] }, async (req) => {

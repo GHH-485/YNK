@@ -3,6 +3,19 @@ import { logActivity } from './activity';
 import { enqueueTrigger } from '../queues';
 import { badRequest, richTextToPlain } from './http';
 import { indexEntity } from '../services/ai';
+import { requireScopeAccess } from './permissions';
+
+async function validateAssignees(workspaceId: string, listId: string, userIds: string[]) {
+  for (const userId of new Set(userIds)) {
+    try {
+      await requireScopeAccess(userId, { workspaceId, listId }, 'view');
+    } catch (error) {
+      const status = (error as { statusCode?: number }).statusCode;
+      if (status !== 403 && status !== 404) throw error;
+      throw badRequest('Assignees must be active company members with access to the list');
+    }
+  }
+}
 
 export const TASK_WRITE_FIELDS = new Set([
   'title', 'description', 'description_text', 'status_id', 'priority', 'task_type',
@@ -103,6 +116,7 @@ export async function createTask(input: {
   // Defence in depth: the list, the parent task and any status must all live in THIS workspace.
   const listOwner = await one<{ workspace_id: string }>('SELECT workspace_id FROM lists WHERE id=$1', [input.listId]);
   if (listOwner?.workspace_id !== input.workspaceId) throw badRequest('List not found');
+  if (input.assignees?.length) await validateAssignees(input.workspaceId, input.listId, input.assignees);
   if (input.parentTaskId) {
     const parent = await one('SELECT 1 AS ok FROM tasks WHERE id=$1 AND workspace_id=$2 AND deleted_at IS NULL', [input.parentTaskId, input.workspaceId]);
     if (!parent) throw badRequest('Parent task not found');
@@ -252,6 +266,16 @@ export async function applyTaskPatch(input: {
   if (before.workspace_id !== input.workspaceId) throw badRequest('Task not found');
 
   const patch = { ...input.patch };
+  if (patch.list_id && patch.list_id !== before.primary_list_id) {
+    await requireScopeAccess(input.actorId, { workspaceId: input.workspaceId, listId: patch.list_id }, 'edit');
+  }
+  if (patch.parent_task_id) {
+    const parent = await one('SELECT 1 FROM tasks WHERE id=$1 AND workspace_id=$2 AND deleted_at IS NULL', [patch.parent_task_id, input.workspaceId]);
+    if (!parent) throw badRequest('Parent task not found');
+  }
+  if (Array.isArray(patch.assignees) && patch.assignees.length) {
+    await validateAssignees(input.workspaceId, patch.list_id ?? before.primary_list_id, patch.assignees);
+  }
   if (patch.status_id) {
     const okStatus = await one('SELECT 1 AS ok FROM statuses WHERE id=$1 AND workspace_id=$2', [patch.status_id, before.workspace_id]);
     if (!okStatus) throw badRequest('Unknown status');
@@ -412,6 +436,7 @@ export async function applyTaskPatch(input: {
 
 export async function listTasks(params: {
   workspaceId: string;
+  viewerId: string;
   listId?: string;
   spaceId?: string;
   folderId?: string;
@@ -432,6 +457,20 @@ export async function listTasks(params: {
     values.push(value);
     where.push(sql.split('$?').join(`$${values.length}`));
   };
+
+  add(`EXISTS (
+    SELECT 1 FROM lists l JOIN spaces s ON s.id=l.space_id
+    JOIN workspace_members wm ON wm.workspace_id=l.workspace_id AND wm.user_id=$? AND wm.status='active'
+    LEFT JOIN space_members sm ON sm.space_id=s.id AND sm.user_id=wm.user_id
+    LEFT JOIN folders f ON f.id=l.folder_id
+    WHERE l.id=v.primary_list_id AND l.workspace_id=v.workspace_id
+      AND l.deleted_at IS NULL AND s.deleted_at IS NULL
+      AND (wm.role IN ('owner','admin') OR (
+        (sm.user_id IS NOT NULL OR (s.privacy='public' AND wm.role<>'guest'))
+        AND (l.privacy IS DISTINCT FROM 'private' OR l.created_by=wm.user_id OR sm.perm='full')
+        AND (f.privacy IS DISTINCT FROM 'private' OR f.created_by=wm.user_id OR sm.perm='full')
+      ))
+  )`, params.viewerId);
 
   if (params.listId) add('v.primary_list_id = $?', params.listId);
   else if (params.folderId) add('v.folder_id = $?', params.folderId);

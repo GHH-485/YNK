@@ -210,7 +210,7 @@ export async function currentWorkspace(
     const ws = await one<any>(
       `SELECT w.id, w.name, w.slug, m.role FROM workspaces w
        JOIN workspace_members m ON m.workspace_id = w.id
-       WHERE (w.id::text = $1 OR w.slug = $1) AND m.user_id = $2 AND w.deleted_at IS NULL`,
+       WHERE (w.id::text = $1 OR w.slug = $1) AND m.user_id = $2 AND m.status='active' AND w.deleted_at IS NULL`,
       [requested, userId],
     );
     if (!ws) throw notFound('Workspace not found');
@@ -219,7 +219,7 @@ export async function currentWorkspace(
   const ws = await one<any>(
     `SELECT w.id, w.name, w.slug, m.role FROM workspaces w
      JOIN workspace_members m ON m.workspace_id = w.id
-     WHERE m.user_id = $1 AND w.deleted_at IS NULL
+     WHERE m.user_id = $1 AND m.status='active' AND w.deleted_at IS NULL
      ORDER BY (m.role='owner') DESC, w.created_at ASC LIMIT 1`,
     [userId],
   );
