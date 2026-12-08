@@ -13,7 +13,7 @@ CREATE EXTENSION IF NOT EXISTS unaccent;
 CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
 
 -- ── Enums ──────────────────────────────────────────────────────────────────
-CREATE TYPE workspace_role      AS ENUM ('owner','admin','member','guest');
+CREATE TYPE workspace_role      AS ENUM ('owner','admin','member','guest','manager');
 CREATE TYPE permission_level    AS ENUM ('view','comment','edit','full');
 CREATE TYPE privacy_level       AS ENUM ('public','private');
 CREATE TYPE status_bucket       AS ENUM ('not_started','active','done','closed');
@@ -102,7 +102,7 @@ CREATE TABLE workspaces (
   name               text NOT NULL,
   slug               citext NOT NULL UNIQUE,
   logo_url           text,
-  accent_color       text NOT NULL DEFAULT '#6366f1',
+  accent_color       text NOT NULL DEFAULT '#0a6a65',
   owner_id           uuid NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
   settings           jsonb NOT NULL DEFAULT '{}'::jsonb,
   -- settings: { modules:{goals:true,...}, ai:{provider:'ollama',chat_model,embed_model},
@@ -155,7 +155,7 @@ CREATE TABLE spaces (
   key          text NOT NULL,
   description  text,
   icon         text NOT NULL DEFAULT 'layers',
-  color        text NOT NULL DEFAULT '#6366f1',
+  color        text NOT NULL DEFAULT '#0a6a65',
   privacy      privacy_level NOT NULL DEFAULT 'public',
   settings     jsonb NOT NULL DEFAULT '{"modules":{},"statuses":[]}'::jsonb,
   position     integer NOT NULL DEFAULT 0,
@@ -258,6 +258,7 @@ CREATE INDEX sprints_space_idx ON sprints (space_id, start_date DESC);
 
 -- ── Tasks (tier 5, infinitely nested) ──────────────────────────────────────
 CREATE TABLE tasks (
+  review_state    text CHECK (review_state IN ('approved', 'changes_requested')),
   id                bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   workspace_id      uuid NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
   primary_list_id   uuid NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
@@ -810,7 +811,7 @@ CREATE TABLE goals (
   description  text,
   owner_id     uuid REFERENCES users(id) ON DELETE SET NULL,
   due_date     date,
-  color        text NOT NULL DEFAULT '#6366f1',
+  color        text NOT NULL DEFAULT '#0a6a65',
   privacy      privacy_level NOT NULL DEFAULT 'public',
   created_at   timestamptz NOT NULL DEFAULT now(),
   updated_at   timestamptz NOT NULL DEFAULT now(),

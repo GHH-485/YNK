@@ -67,49 +67,25 @@ services:
       retries: 20
     logging: *logging
 
-  # FILE STORAGE IS OPTIONAL FOR NOW. MinIO withdrew its official Docker images (Docker Hub and Quay),
-  # so a fresh install can no longer download them. YNK runs without storage; only file uploads,
-  # clips and attachments are unavailable. Start with `--profile storage` once you have chosen a
-  # storage image you trust (see README).
+  # Optional storage for attachments, clips, and recordings.
   ynk-minio:
     profiles: ["storage"]
-    image: minio/minio:latest
+    image: cgr.dev/chainguard/minio@sha256:b76ffa2ab2e8ce1e2616995370c6c512c8acca40643f3c4240be6b1a67ae504c
     container_name: ynk-minio
     restart: unless-stopped
     command: server /data --console-address ":9001"
+    mem_limit: 384m
     environment:
+      GOMEMLIMIT: 256MiB
+      GOMAXPROCS: "2"
       MINIO_ROOT_USER: ${S3_ACCESS_KEY:-ynk-local-admin}
       MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:?set S3_SECRET_KEY in .env}
-      MINIO_BROWSER_REDIRECT_URL: ${APP_ORIGIN:-http://localhost:8080}/storage-console
     volumes:
       - ./data/minio:/data
     ports:
       - "127.0.0.1:${MINIO_HOST_PORT:-59000}:9000"
       - "127.0.0.1:${MINIO_CONSOLE_HOST_PORT:-59001}:9001"
-    healthcheck:
-      test: ["CMD", "mc", "ready", "local"]
-      interval: 5s
-      timeout: 5s
-      retries: 20
     logging: *logging
-
-  # Creates the bucket, enables versioning and a 30-day lifecycle for temp uploads.
-  ynk-minio-init:
-    profiles: ["storage"]
-    image: minio/mc:latest
-    container_name: ynk-minio-init
-    depends_on:
-      ynk-minio:
-        condition: service_healthy
-    entrypoint: >
-      /bin/sh -c "
-      mc alias set local http://ynk-minio:9000 ${S3_ACCESS_KEY} ${S3_SECRET_KEY} &&
-      mc mb --ignore-existing local/${S3_BUCKET:-ynk-files} &&
-      mc version enable local/${S3_BUCKET:-ynk-files} &&
-      mc anonymous set none local/${S3_BUCKET:-ynk-files} &&
-      echo 'MinIO bucket ready';
-      "
-    restart: "no"
 
   # Local Faster-Whisper transcription (meetings, voice notes, clips).
   ynk-whisper:

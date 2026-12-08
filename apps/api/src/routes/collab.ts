@@ -57,6 +57,11 @@ export default async function collabRoutes(app: FastifyInstance) {
     } else {
       await requireWorkspaceAccess(req.user.sub, body.workspaceId, 'comment');
     }
+    if (body.assignedTo) {
+      if (body.entityType === 'task') await requireTaskAccess(body.assignedTo, Number(body.entityId), 'comment');
+      else if (body.entityType === 'doc') await requireDocAccess(body.assignedTo, body.entityId, 'comment');
+      else await requireWorkspaceAccess(body.assignedTo, body.workspaceId, 'comment');
+    }
 
     const doc =
       body.body ??

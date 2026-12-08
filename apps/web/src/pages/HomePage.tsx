@@ -13,7 +13,7 @@ import { useMe, useTask, useTasks, useTree, useWorkspace } from '../lib/queries'
 import { useApp } from '../store/app';
 import { api, getAssignedComments } from '../lib/api';
 import { useQuery } from '@tanstack/react-query';
-import { isStaff } from '../lib/access';
+import { isStaff, managesTasks } from '../lib/access';
 import { Avatar, Badge, Button, EmptyState, Progress, Stat, StatusDot, Tabs } from '../components/ui';
 import { cn, fmtDate, fmtDuration, fmtMinutes, isOverdue, PRIORITY_META, relTime } from '../lib/utils';
 import type { Task } from '../lib/types';
@@ -68,6 +68,7 @@ export function HomePage() {
     queryKey: ['assigned-comments', workspace?.id], queryFn: getAssignedComments, enabled: !!workspace,
   });
   const staff = isStaff(workspace?.role);
+  const manager = managesTasks(workspace?.role);
 
   const lineupIds = lineup ?? mine.slice(0, 6).map((t) => t.id);
   const lineupTasks = lineupIds.map((id) => mine.find((t) => t.id === id)).filter(Boolean) as Task[];
@@ -93,15 +94,15 @@ export function HomePage() {
               <Sun size={12} /> {new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })}
             </p>
             <h1 className="mt-0.5 text-2xl font-semibold tracking-tight">
-              Good {new Date().getHours() < 12 ? 'morning' : new Date().getHours() < 18 ? 'afternoon' : 'evening'}, {me?.name?.split(' ')[0] ?? 'there'}
+              Welcome, {me?.name?.trim() || me?.email?.split('@')[0] || 'there'}
             </h1>
             <p className="mt-0.5 text-xs text-muted">
               {overdue.length ? `${overdue.length} overdue · ` : ''}{today.length} due today · {fmtMinutes(estimateToday) || '0m'} of focus planned
             </p>
           </div>
           <div className="flex items-center gap-2">
-            {staff && <Button variant="outline" onClick={() => navigate('/dashboard')}><TrendingUp size={13} /> Dashboard</Button>}
-            {staff && <Button variant="primary" disabled={!tree} onClick={() => navigate(firstList
+            {manager && <Button variant="outline" onClick={() => navigate('/dashboard')}><TrendingUp size={13} /> Team dashboard</Button>}
+            {manager && <Button variant="primary" disabled={!tree} onClick={() => navigate(firstList
               ? `/list/${firstList.id}?new=1`
               : firstSpace ? `/space/${firstSpace.id}?new=list` : '/settings?tab=spaces')}>
               <Plus size={13} /> New task

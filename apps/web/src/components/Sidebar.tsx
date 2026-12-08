@@ -10,7 +10,7 @@ import {
 import { cn } from '../lib/utils';
 import { useApp } from '../store/app';
 import { useMe, useTree, useWorkspace } from '../lib/queries';
-import { companyPageAllowed, isCompanyAdmin, isStaff } from '../lib/access';
+import { companyPageAllowed, isCompanyAdmin, isStaff, managesTasks } from '../lib/access';
 import { api } from '../lib/api';
 import { Avatar, IconButton, Menu, MenuItem, MenuLabel } from './ui';
 import type { Folder, Space } from '../lib/types';
@@ -266,7 +266,7 @@ export function Sidebar() {
           </div>
 
           <div className="mt-1.5">
-            {showSpaces && (tree?.spaces ?? []).map((space) => <SpaceNode key={space.id} space={space} staff={staff} admin={admin} />)}
+            {showSpaces && (tree?.spaces ?? []).map((space) => <SpaceNode key={space.id} space={space} staff={managesTasks(workspace?.role)} admin={admin} />)}
             {admin && <button
               onClick={() => navigate('/settings?tab=spaces')}
               className="mt-1 flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-[13px] text-faint hover:bg-elevated hover:text-ink"

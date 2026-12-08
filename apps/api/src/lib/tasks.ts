@@ -1,14 +1,15 @@
 import { one, q, tx } from '../db';
 import { logActivity } from './activity';
 import { enqueueTrigger } from '../queues';
-import { badRequest, richTextToPlain } from './http';
+import { badRequest, forbidden, richTextToPlain } from './http';
 import { indexEntity } from '../services/ai';
-import { requireScopeAccess } from './permissions';
+import { canManageTasks, requireScopeAccess, requireTaskAccess, requireTaskManager } from './permissions';
 
 async function validateAssignees(workspaceId: string, listId: string, userIds: string[]) {
   for (const userId of new Set(userIds)) {
     try {
-      await requireScopeAccess(userId, { workspaceId, listId }, 'view');
+      const access = await requireScopeAccess(userId, { workspaceId, listId }, 'view');
+      if (access.role === 'guest') throw forbidden('Guest accounts cannot be assigned work');
     } catch (error) {
       const status = (error as { statusCode?: number }).statusCode;
       if (status !== 403 && status !== 404) throw error;
@@ -107,6 +108,7 @@ export async function createTask(input: {
   customFields?: Record<string, unknown>;
   position?: number;
 }): Promise<any> {
+  await requireTaskManager(input.actorId, input.workspaceId);
   const list = await one<any>(
     `SELECT l.id, l.space_id, l.name, s.key AS space_key FROM lists l
      JOIN spaces s ON s.id=l.space_id WHERE l.id=$1 AND l.deleted_at IS NULL`,
@@ -116,6 +118,7 @@ export async function createTask(input: {
   // Defence in depth: the list, the parent task and any status must all live in THIS workspace.
   const listOwner = await one<{ workspace_id: string }>('SELECT workspace_id FROM lists WHERE id=$1', [input.listId]);
   if (listOwner?.workspace_id !== input.workspaceId) throw badRequest('List not found');
+  await requireScopeAccess(input.actorId, { workspaceId: input.workspaceId, listId: input.listId, spaceId: list.space_id }, 'edit');
   if (input.assignees?.length) await validateAssignees(input.workspaceId, input.listId, input.assignees);
   if (input.parentTaskId) {
     const parent = await one('SELECT 1 AS ok FROM tasks WHERE id=$1 AND workspace_id=$2 AND deleted_at IS NULL', [input.parentTaskId, input.workspaceId]);
@@ -264,8 +267,13 @@ export async function applyTaskPatch(input: {
   if (!before) throw badRequest('Task not found');
   // Never write to a task through another workspace's context.
   if (before.workspace_id !== input.workspaceId) throw badRequest('Task not found');
+  const { access } = await requireTaskAccess(input.actorId, input.taskId, 'edit');
 
   const patch = { ...input.patch };
+  const staff = !canManageTasks(access.role);
+  if (staff && Object.keys(patch).some((field) => !['status_id', 'description', 'description_text'].includes(field))) {
+    throw forbidden('Staff can update task status and description');
+  }
   if (patch.list_id && patch.list_id !== before.primary_list_id) {
     await requireScopeAccess(input.actorId, { workspaceId: input.workspaceId, listId: patch.list_id }, 'edit');
   }
@@ -312,6 +320,10 @@ export async function applyTaskPatch(input: {
   if (patch.status_id && patch.status_id !== before.status_id) {
     const status = await one<any>('SELECT name, bucket FROM statuses WHERE id=$1', [patch.status_id]);
     if (status) {
+      if (staff && ['done', 'closed'].includes(status.bucket) && before.review_state !== 'approved') {
+        throw forbidden('This task needs approval before it can be completed');
+      }
+      if (status.name.trim().toLowerCase() === 'in review') columns.push('review_state=NULL');
       if (status.bucket === 'done' || status.bucket === 'closed') {
         columns.push(`completed_at=coalesce(completed_at, now())`);
         if (status.bucket === 'closed') columns.push(`closed_at=coalesce(closed_at, now())`);
@@ -525,6 +537,7 @@ export async function listTasks(params: {
 
   const rows = await q<any>(
     `SELECT v.*,
+            (SELECT review_state FROM tasks WHERE id=v.id) AS review_state,
             (SELECT coalesce(json_agg(json_build_object('userId', a.user_id, 'name', u.name, 'avatarUrl', u.avatar_url)), '[]'::json)
                FROM task_assignees a JOIN users u ON u.id=a.user_id WHERE a.task_id=v.id) AS assignees,
             (SELECT coalesce(json_agg(json_build_object('id', tg.id, 'name', tg.name, 'color', tg.color)), '[]'::json)
@@ -550,6 +563,7 @@ export async function listTasks(params: {
 }
 
 export async function softDeleteTask(taskId: number, workspaceId: string, actorId: string) {
+  await requireTaskManager(actorId, workspaceId);
   await tx(async (client) => {
     await client.query(
       `WITH RECURSIVE subtree AS (

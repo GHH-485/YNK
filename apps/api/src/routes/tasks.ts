@@ -1,8 +1,8 @@
 import { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { one, q } from '../db';
+import { one, q, tx } from '../db';
 import { badRequest, intParam, notFound, parse, uuidParam } from '../lib/http';
-import { atLeast, requireScopeAccess, requireTaskAccess } from '../lib/permissions';
+import { atLeast, canManageTasks, requireScopeAccess, requireTaskAccess, requireTaskManager } from '../lib/permissions';
 import {
   applyTaskPatch, createTask, fetchTask, listTasks, softDeleteTask,
 } from '../lib/tasks';
@@ -96,7 +96,46 @@ export default async function taskRoutes(app: FastifyInstance) {
        ORDER BY c.created_at`,
       [String(id)],
     );
-    return { ...full, fieldDefs: fields, comments, canEdit: atLeast(access.access, 'edit') };
+    const canManage = canManageTasks(access.role) && atLeast(access.access, 'edit');
+    const isParticipant = task.created_by === req.user.sub || full?.assignees?.some((a: any) => a.user_id === req.user.sub);
+    const review = task.review_state ? await one<{ note: string | null }>(
+      `SELECT new_value->>'note' AS note FROM activity_events WHERE workspace_id=$1
+       AND entity_type='task' AND entity_id=$2 AND verb='task.reviewed' ORDER BY id DESC LIMIT 1`,
+      [task.workspace_id, String(id)],
+    ) : null;
+    return { ...full, fieldDefs: fields, comments, canManage, review_note: review?.note ?? null,
+      canEdit: canManage || (access.role === 'member' && Boolean(isParticipant)) };
+  });
+
+  app.post('/tasks/:id/review', { preHandler: [app.authenticate] }, async (req) => {
+    const id = intParam((req.params as any).id);
+    const { task } = await requireTaskAccess(req.user.sub, id, 'edit');
+    await requireTaskManager(req.user.sub, task.workspace_id);
+    const body = parse(z.object({
+      decision: z.enum(['approved', 'changes_requested']), note: z.string().trim().max(2000).optional(),
+    }), req.body);
+    return tx(async (client) => {
+      const { rows: [current] } = await client.query(
+        `SELECT t.review_state, s.name FROM tasks t JOIN statuses s ON s.id=t.status_id
+         WHERE t.id=$1 AND t.workspace_id=$2 AND t.deleted_at IS NULL FOR UPDATE OF t`,
+        [id, task.workspace_id],
+      );
+      if (current?.name.trim().toLowerCase() !== 'in review') throw badRequest('Move the task to In Review before recording a decision');
+      if (current.review_state === body.decision) return { review_state: body.decision };
+      await client.query('UPDATE tasks SET review_state=$2, updated_at=now() WHERE id=$1', [id, body.decision]);
+      const detail = JSON.stringify({ decision: body.decision, note: body.note || null });
+      await client.query(
+        `INSERT INTO activity_events (workspace_id, entity_type, entity_id, actor_id, verb, field, new_value)
+         VALUES ($1,'task',$2,$3,'task.reviewed','review_state',$4::jsonb)`,
+        [task.workspace_id, String(id), req.user.sub, detail],
+      );
+      await client.query(
+        `INSERT INTO audit_logs (workspace_id, actor_id, action, entity_type, entity_id, after)
+         VALUES ($1,$2,'task.reviewed','task',$3,$4::jsonb)`,
+        [task.workspace_id, req.user.sub, String(id), detail],
+      );
+      return { review_state: body.decision };
+    });
   });
 
   app.patch('/tasks/:id', { preHandler: [app.authenticate] }, async (req) => {
@@ -202,6 +241,7 @@ export default async function taskRoutes(app: FastifyInstance) {
   app.post('/tasks/:id/placements', { preHandler: [app.authenticate] }, async (req) => {
     const id = intParam((req.params as any).id);
     const { task } = await requireTaskAccess(req.user.sub, id, 'edit');
+    await requireTaskManager(req.user.sub, task.workspace_id);
     const body = parse(
       z.object({ listId: z.string().uuid(), isPrimary: z.boolean().optional(), position: z.number().optional() }),
       req.body,
@@ -231,6 +271,7 @@ export default async function taskRoutes(app: FastifyInstance) {
     const id = intParam((req.params as any).id);
     const listId = uuidParam((req.params as any).listId, 'listId');
     const { task } = await requireTaskAccess(req.user.sub, id, 'edit');
+    await requireTaskManager(req.user.sub, task.workspace_id);
     if (task.primary_list_id === listId) throw badRequest('Cannot remove the primary list placement');
     await q('DELETE FROM task_list_placements WHERE task_id=$1 AND list_id=$2', [id, listId]);
     return { ok: true };
@@ -240,6 +281,7 @@ export default async function taskRoutes(app: FastifyInstance) {
   app.post('/tasks/:id/dependencies', { preHandler: [app.authenticate] }, async (req) => {
     const id = intParam((req.params as any).id);
     const { task } = await requireTaskAccess(req.user.sub, id, 'edit');
+    await requireTaskManager(req.user.sub, task.workspace_id);
     const body = parse(
       z.object({
         relatedTaskId: z.coerce.number(),
@@ -248,6 +290,8 @@ export default async function taskRoutes(app: FastifyInstance) {
       }),
       req.body,
     );
+    const related = await requireTaskAccess(req.user.sub, body.relatedTaskId, 'view');
+    if (related.task.workspace_id !== task.workspace_id) throw badRequest('Related task must be in this company');
     try {
       await q(
         `INSERT INTO task_dependencies (workspace_id, task_id, related_task_id, dep_type, lag_days, created_by)
@@ -268,7 +312,8 @@ export default async function taskRoutes(app: FastifyInstance) {
     const id = uuidParam((req.params as any).id);
     const dep = await one<any>('SELECT * FROM task_dependencies WHERE id=$1', [id]);
     if (!dep) throw notFound();
-    await requireTaskAccess(req.user.sub, dep.task_id, 'edit');
+    const { task } = await requireTaskAccess(req.user.sub, dep.task_id, 'edit');
+    await requireTaskManager(req.user.sub, task.workspace_id);
     await q('DELETE FROM task_dependencies WHERE id=$1', [id]);
     return { ok: true };
   });
@@ -358,6 +403,7 @@ export default async function taskRoutes(app: FastifyInstance) {
     for (const id of body.ids) {
       const { task } = await requireTaskAccess(req.user.sub, id, 'edit').catch(() => ({ task: null } as any));
       if (!task) continue;
+      await requireTaskManager(req.user.sub, task.workspace_id);
       if (body.action === 'delete') {
         await softDeleteTask(id, task.workspace_id, req.user.sub);
       } else if (body.action === 'update' && body.patch) {
@@ -376,6 +422,7 @@ export default async function taskRoutes(app: FastifyInstance) {
           patch: body.action === 'move' ? { list_id: body.listId } : {},
         });
         if (body.action === 'add_to_list') {
+          await requireScopeAccess(req.user.sub, { workspaceId: task.workspace_id, listId: body.listId }, 'edit');
           await q(
             `INSERT INTO task_list_placements (task_id, list_id, added_by) VALUES ($1,$2,$3)
              ON CONFLICT DO NOTHING`, [id, body.listId, req.user.sub],
@@ -408,6 +455,7 @@ export default async function taskRoutes(app: FastifyInstance) {
   app.post('/tasks/:id/recurrence', { preHandler: [app.authenticate] }, async (req) => {
     const id = intParam((req.params as any).id);
     const { task } = await requireTaskAccess(req.user.sub, id, 'edit');
+    await requireTaskManager(req.user.sub, task.workspace_id);
     const body = parse(
       z.object({
         frequency: z.enum(['daily', 'weekly', 'monthly', 'yearly']),
@@ -434,6 +482,7 @@ export default async function taskRoutes(app: FastifyInstance) {
   app.delete('/tasks/:id/recurrence', { preHandler: [app.authenticate] }, async (req) => {
     const id = intParam((req.params as any).id);
     const { task } = await requireTaskAccess(req.user.sub, id, 'edit');
+    await requireTaskManager(req.user.sub, task.workspace_id);
     await q('DELETE FROM recurring_rules WHERE task_id=$1', [id]);
     return { ok: true };
   });

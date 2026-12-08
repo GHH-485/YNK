@@ -64,6 +64,9 @@ export interface CustomFieldValue {
 }
 
 export interface Task {
+  canManage?: boolean;
+  review_state?: 'approved' | 'changes_requested' | null;
+  review_note?: string | null;
   canEdit?: boolean;
   id: number;
   custom_id?: string | null;

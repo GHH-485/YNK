@@ -10,6 +10,7 @@ import { env } from '../env';
 import { assertNotLocked, clearFailures, firstUse, recordFailure } from '../lib/throttle';
 import { forbidden } from '../lib/http';
 import { provisionWorkspace } from '../bootstrap';
+import { isDeveloperAccount } from '../lib/permissions';
 
 const loginSchema = z.object({
   email: z.string().trim().email(),
@@ -56,7 +57,7 @@ export default async function authRoutes(app: FastifyInstance) {
       ...tokens,
       user: {
         id: user.id, email: user.email, name: user.name, avatarUrl: user.avatar_url,
-        timezone: user.timezone, theme: user.theme, isServerAdmin: user.is_server_admin,
+        timezone: user.timezone, theme: user.theme, isServerAdmin: isDeveloperAccount(user),
         twoFactorEnabled: user.totp_enabled,
       },
       workspaces,
@@ -117,7 +118,7 @@ export default async function authRoutes(app: FastifyInstance) {
     const user = await one<any>(
       `SELECT id, email, name, title, avatar_url, timezone, locale, theme,
               totp_enabled, is_server_admin, onboarding_done
-       FROM users WHERE id=$1`, [req.user.sub],
+       FROM users WHERE id=$1 AND deleted_at IS NULL`, [req.user.sub],
     );
     if (!user) throw unauthorized();
     const workspaces = await q<any>(
@@ -130,7 +131,7 @@ export default async function authRoutes(app: FastifyInstance) {
         ...user,
         avatarUrl: user.avatar_url,
         twoFactorEnabled: user.totp_enabled,
-        isServerAdmin: user.is_server_admin,
+        isServerAdmin: isDeveloperAccount(user),
       },
       workspaces,
     };

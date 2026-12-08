@@ -8,7 +8,7 @@ const STATUS_TEMPLATE = [
   ['Backlog', '#94a3b8', 'not_started'],
   ['To Do', '#60a5fa', 'not_started'],
   ['In Progress', '#f59e0b', 'active'],
-  ['In Review', '#a78bfa', 'active'],
+  ['In Review', '#16877f', 'active'],
   ['Complete', '#22c55e', 'done'],
   ['Closed', '#475569', 'closed'],
 ] as const;
@@ -59,7 +59,7 @@ export async function provisionWorkspace(input: {
     if (input.demo) return company;
 
     const { rows: [space] } = await client.query(
-      `INSERT INTO spaces (workspace_id, name, key, icon, color, created_by) VALUES ($1,'General','GEN','layers','#6366f1',$2) RETURNING *`,
+      `INSERT INTO spaces (workspace_id, name, key, icon, color, created_by) VALUES ($1,'General','GEN','layers','#0a6a65',$2) RETURNING *`,
       [workspaceId, input.ownerId],
     );
     await seedStatuses(workspaceId, space.id, client);
@@ -81,9 +81,9 @@ export async function provisionWorkspace(input: {
   // ── Demo team ─────────────────────────────────────────────────────────────
   const demoPassword = await hashPassword('demo1234');
   const team = [
-    ['Maya Chen', 'maya@ynk.local', 'Head of Product', '#6366f1'],
+    ['Maya Chen', 'maya@ynk.local', 'Head of Product', '#0a6a65'],
     ['Jonas Weber', 'jonas@ynk.local', 'Staff Engineer', '#22c55e'],
-    ['Priya Nair', 'priya@ynk.local', 'Design Lead', '#ec4899'],
+    ['Priya Nair', 'priya@ynk.local', 'Design Lead', '#39757b'],
     ['Sam Okafor', 'sam@ynk.local', 'Growth Marketer', '#f59e0b'],
     ['Lena Fischer', 'lena@ynk.local', 'Engineering Manager', '#06b6d4'],
   ] as const;
@@ -111,7 +111,7 @@ export async function provisionWorkspace(input: {
   const [owner, maya, jonas, priya, sam, lena] = userIds;
 
   const spaceSpecs = [
-    ['Product', 'PRD', 'layers', '#6366f1', 'Product discovery, roadmap and launches'],
+    ['Product', 'PRD', 'layers', '#0a6a65', 'Product discovery, roadmap and launches'],
     ['Engineering', 'ENG', 'code', '#22c55e', 'Platform, infrastructure and shipping'],
     ['Marketing', 'MKT', 'megaphone', '#f59e0b', 'Campaigns, content and growth'],
   ] as const;
@@ -375,7 +375,7 @@ export async function provisionWorkspace(input: {
   // Goals
   const goal = await one<any>(
     `INSERT INTO goals (workspace_id, name, description, owner_id, due_date, color)
-     VALUES ($1,'Launch YNK 1.0 to 500 teams','Company-level objective for Q3',$2, current_date + 45, '#6366f1') RETURNING *`,
+     VALUES ($1,'Launch YNK 1.0 to 500 teams','Company-level objective for Q3',$2, current_date + 45, '#0a6a65') RETURNING *`,
     [workspaceId, maya],
   );
   await q(
@@ -432,5 +432,5 @@ export async function bootstrapSystem(): Promise<void> {
     [env.YNK_BOOTSTRAP_EMAIL, await hashPassword(env.YNK_BOOTSTRAP_PASSWORD)],
   );
   await provisionWorkspace({ ownerId: owner!.id, name: env.YNK_BOOTSTRAP_WORKSPACE, demo: false });
-  console.log(`[bootstrap] created owner ${env.YNK_BOOTSTRAP_EMAIL} with demo workspace`);
+  console.log(`[bootstrap] created owner ${env.YNK_BOOTSTRAP_EMAIL} with a workspace`);
 }

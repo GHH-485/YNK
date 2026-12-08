@@ -53,6 +53,7 @@
 		header X-Content-Type-Options "nosniff"
 		uri strip_prefix /storage
 		reverse_proxy ynk-minio:9000 {
+			header_up Host {upstream_hostport}
 			flush_interval -1
 		}
 	}

@@ -53,7 +53,7 @@ export function brandedEmail(title: string, body: string, cta?: { label: string;
       <tr><td style="padding:28px">
         <h1 style="margin:0 0 12px;font-size:19px;color:#f4f4ff">${escapeHtml(title)}</h1>
         <div style="color:#a9a9c0;font-size:14px;line-height:1.65">${escapeHtml(body).replace(/\n/g, '<br/>')}</div>
-        ${cta ? `<p style="margin:24px 0 0"><a href="${escapeHtml(safeHttpUrl(cta.url) ?? '#')}" style="background:#6366f1;color:#fff;padding:10px 18px;border-radius:8px;text-decoration:none;font-size:14px">${escapeHtml(cta.label)}</a></p>` : ''}
+        ${cta ? `<p style="margin:24px 0 0"><a href="${escapeHtml(safeHttpUrl(cta.url) ?? '#')}" style="background:#0a6a65;color:#fff;padding:10px 18px;border-radius:8px;text-decoration:none;font-size:14px">${escapeHtml(cta.label)}</a></p>` : ''}
       </td></tr>
       <tr><td style="padding:16px 28px;color:#5b5b78;font-size:11px">Sent by your self-hosted YNK workspace.</td></tr>
     </table>

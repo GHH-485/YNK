@@ -36,6 +36,7 @@ export function DashboardPage() {
   const [hidden, setHidden] = useState<string[]>([]);
 
   const visible = widgets.filter((w) => !hidden.includes(w.id));
+  const reviewQueue = tasks.filter((task) => task.status_name?.trim().toLowerCase() === 'in review' && !task.review_state);
 
   const statusData = useMemo(() => {
     const grouped: Record<string, { value: number; color: string }> = {};
@@ -124,6 +125,12 @@ export function DashboardPage() {
           </div>
         </div>
 
+        <section className="card mb-4 p-4">
+          <h2 className="font-semibold">Review queue</h2>
+          {reviewQueue.length ? <ul className="mt-2 space-y-1">{reviewQueue.map((task) =>
+            <li key={task.id}><button type="button" className="min-h-11 text-left text-sm text-brand" onClick={() => openTask(task.id)}>{task.title}</button></li>
+          )}</ul> : <p className="mt-1 text-sm text-muted">No tasks waiting for review.</p>}
+        </section>
         <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
           {visible.map((widget) => {
             const span = widget.span === 2 ? 'sm:col-span-2' : '';

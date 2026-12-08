@@ -8,7 +8,7 @@ import { cn } from '../lib/utils';
 import { api } from '../lib/api';
 import { useApp } from '../store/app';
 import { useTree, useWorkspace } from '../lib/queries';
-import { isStaff } from '../lib/access';
+import { isStaff, managesTasks } from '../lib/access';
 import type { SearchResults } from '../lib/types';
 import { Avatar, Kbd } from './ui';
 
@@ -29,6 +29,7 @@ export function CommandPalette() {
   const { data: tree } = useTree();
   const { data: workspace } = useWorkspace();
   const staff = isStaff(workspace?.role);
+  const manager = managesTasks(workspace?.role);
   const [query, setQuery] = useState('');
   const [active, setActive] = useState(0);
   const [results, setResults] = useState<SearchResults | null>(null);
@@ -90,9 +91,12 @@ export function CommandPalette() {
         run: () => navigate(`/list/${list.id}`),
       })),
     );
-    const actions = staff ? base : base.filter(({ id }) => ['home', 'everything', 'settings', 'theme'].includes(id));
+    const actions = base.filter(({ id }) => {
+      if (id === 'dashboard' || id === 'newtask') return manager;
+      return staff || ['home', 'everything', 'settings', 'theme'].includes(id);
+    });
     return [...actions, ...spaces, ...lists];
-  }, [navigate, tree, staff]);
+  }, [navigate, tree, staff, manager]);
 
   const filteredActions = query
     ? actions.filter((a) => a.label.toLowerCase().includes(query.toLowerCase())).slice(0, 5)

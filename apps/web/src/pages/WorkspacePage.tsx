@@ -11,6 +11,7 @@ import { AvatarStack, Button, Menu, MenuItem, Modal, Spinner } from '../componen
 import { cn, fmtDate, PRIORITY_META } from '../lib/utils';
 import type { Status, ViewType } from '../lib/types';
 import { api, currentWorkspaceId } from '../lib/api';
+import { managesTasks } from '../lib/access';
 
 const FALLBACK_STATUSES: Status[] = [
   { id: 'st1', name: 'Backlog', color: '#94a3b8', bucket: 'not_started', position: 0 },
@@ -52,7 +53,7 @@ export function WorkspacePage({ scope }: { scope: 'list' | 'space' | 'folder' | 
   const folder = tree?.spaces.flatMap((s) => s.folders).find((f) => f.id === scopeId);
   const newListOpen = scope === 'space' && !!space && searchParams.get('new') === 'list';
   const listSpace = space ?? tree?.spaces[0];
-  const canEdit = !!workspace && workspace.role !== 'guest';
+  const canEdit = managesTasks(workspace?.role);
   const statuses = (list?.statuses?.length ? list.statuses : space?.lists[0]?.statuses) ?? FALLBACK_STATUSES;
 
   const query = useMemo(
@@ -177,10 +178,10 @@ export function WorkspacePage({ scope }: { scope: 'list' | 'space' | 'folder' | 
 
   const overdue = filtered.filter((t) => t.due_date && !t.completed_at && new Date(t.due_date) < new Date()).length;
 
-  if (workspace?.role === 'guest' && !canEdit) return (
+  if (workspace && !canEdit) return (
     <section className="h-full overflow-y-auto p-4">
       <h1 className="text-lg font-semibold">{title}</h1>
-      <p className="mb-3 text-xs text-muted">Read-only access</p>
+      <p className="mb-3 text-xs text-muted">{workspace.role === 'guest' ? 'Read-only access' : 'Open an assigned task to update your work.'}</p>
       {tasksLoading ? <Spinner /> : tasks.length === 0 ? <p className="text-sm text-muted">No tasks.</p> : tasks.map((task) => (
         <button key={task.id} className="block w-full rounded p-2 text-left text-sm hover:bg-surface" onClick={() => openTask(task.id)}>{task.title}</button>
       ))}

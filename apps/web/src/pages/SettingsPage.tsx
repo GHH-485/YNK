@@ -6,8 +6,8 @@ import {
   Globe, KeyRound, Layers, Link2, Lock, Mail, Plus, Shield, ShieldCheck, Slack,
   Sparkles, Trash2, User as UserIcon, Users, Zap,
 } from 'lucide-react';
-import { api, companies, isDemo } from '../lib/api';
-import { isCompanyAdmin, settingsTabAllowed } from '../lib/access';
+import { api, companies, companyAudit, isDemo } from '../lib/api';
+import { isCompanyAdmin, roleLabel, settingsTabAllowed } from '../lib/access';
 import { useInvalidate, useMe, useMembers, useTree, useWorkspace } from '../lib/queries';
 import { useApp } from '../store/app';
 import {
@@ -64,6 +64,9 @@ export function SettingsPage() {
   const active = visibleTabs.some((tab) => tab.id === requestedTab) ? requestedTab : 'profile';
   const { data: tree } = useTree();
   const { data: aiStatus } = useQuery({ queryKey: ['ai-status'], queryFn: () => api.ai.status(), enabled: manageMembers && active === 'ai' });
+  const { data: audit = [], isError: auditError, isPending: auditPending } = useQuery({
+    queryKey: ['company-audit'], queryFn: companyAudit, enabled: manageMembers && active === 'security',
+  });
   const invalidate = useInvalidate();
   const theme = useApp((s) => s.theme);
   const setTheme = useApp((s) => s.setTheme);
@@ -169,7 +172,7 @@ export function SettingsPage() {
                   <p className="text-2xs text-faint">{profile.email}</p>
                   <button onClick={() => flash('Avatar uploads use the MinIO bucket /avatars.')} className="mt-1 text-2xs text-brand hover:underline">Change photo</button>
                 </div>
-                {myRole && <Badge color="#a78bfa" className="ml-auto">{myRole}</Badge>}
+                {myRole && <Badge color="#a78bfa" className="ml-auto">{roleLabel(myRole)}</Badge>}
               </div>
               <div className="grid gap-3 sm:grid-cols-2">
                 <Field label="Full name"><input className="input" value={profile.name} onChange={(e) => setProfile({ ...profile, name: e.target.value })} /></Field>
@@ -213,7 +216,8 @@ export function SettingsPage() {
                     <Field label="Email"><input value={invite.email} onChange={(e) => setInvite({ ...invite, email: e.target.value })} placeholder="teammate@company.com" className="input w-56" /></Field>
                     <Field label="Role">
                       <Select value={invite.role} onChange={(role) => setInvite({ ...invite, role })} options={[
-                        { value: 'member', label: 'Member' }, { value: 'admin', label: 'Admin' }, { value: 'guest', label: 'Guest' },
+                        { value: 'member', label: 'Staff' }, { value: 'manager', label: 'Manager' },
+                        { value: 'admin', label: 'Company Admin' }, { value: 'guest', label: 'Guest' },
                       ]} className="w-32" />
                     </Field>
                     <Button size="sm" variant="primary" disabled={!invite.email} onClick={async () => {
@@ -255,7 +259,7 @@ export function SettingsPage() {
                         </td>
                         <td className="px-3 py-2">
                           {member.id === me?.id || member.role === 'owner' || (myRole !== 'owner' && (myRole !== 'admin' || member.role === 'admin')) ? (
-                            <Badge color="#a78bfa">{parseRole(member)}</Badge>
+                            <Badge color="#a78bfa">{roleLabel(parseRole(member))}</Badge>
                           ) : (
                             <select aria-label={`Role for ${member.name}`}
                               className="rounded-md border border-line bg-surface px-1.5 py-1 text-xs"
@@ -274,7 +278,7 @@ export function SettingsPage() {
                                   setSavingRoles((current) => ({ ...current, [member.id]: '' }));
                                 }
                               }}>
-                              {['admin', 'member', 'guest'].map((role) => <option key={role} value={role}>{role}</option>)}
+                              {['admin', 'manager', 'member', 'guest'].map((role) => <option key={role} value={role}>{roleLabel(role)}</option>)}
                             </select>
                           )}
                         </td>
@@ -604,7 +608,15 @@ export function SettingsPage() {
               </div>
               <div className="rounded-xl border border-line bg-surface p-3">
                 <p className="text-xs font-medium">Audit log</p>
-                <p className="mt-1 text-2xs text-muted">Logins, permission changes, exports and admin actions are recorded in audit_log with actor, IP and user agent.</p>
+                {auditPending ? <p className="mt-2 text-xs text-muted">Loading audit log…</p> :
+                  auditError ? <p role="alert" className="mt-2 text-xs text-danger">Could not load the audit log.</p> :
+                  !audit.length ? <p className="mt-2 text-xs text-muted">No audit events yet.</p> :
+                  <ul className="mt-2 divide-y divide-line">
+                    {audit.map((event) => <li key={event.id} className="flex flex-wrap justify-between gap-2 py-2 text-xs">
+                      <span>{event.action.replace(/[._]/g, ' ')} · {event.actor_name ?? 'System'}</span>
+                      <time className="text-muted" dateTime={event.created_at}>{relTime(event.created_at)}</time>
+                    </li>)}
+                  </ul>}
               </div>
             </section>
           )}

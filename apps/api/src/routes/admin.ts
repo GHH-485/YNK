@@ -5,10 +5,10 @@ import { mkdir, readdir, stat, statfs, unlink } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { z } from 'zod';
-import { one, q, scalar } from '../db';
+import { one, q, scalar, tx } from '../db';
 import { env } from '../env';
-import { notFound, parse, uuidParam } from '../lib/http';
-import { requireWorkspaceAccess } from '../lib/permissions';
+import { forbidden, notFound, parse, uuidParam } from '../lib/http';
+import { requireDeveloper as requireServerAdmin, requireWorkspaceAccess } from '../lib/permissions';
 
 const exec = promisify(execFile);
 
@@ -28,19 +28,18 @@ async function dirSize(dir: string): Promise<number> {
 }
 
 export default async function adminRoutes(app: FastifyInstance) {
-  const requireServerAdmin = async (userId: string) => {
-    const user = await one<{ is_server_admin: boolean }>('SELECT is_server_admin FROM users WHERE id=$1', [userId]);
-    if (!user?.is_server_admin) throw Object.assign(new Error('Server admin only'), { statusCode: 403 });
-  };
-
   app.get('/admin/stats', { preHandler: [app.authenticate] }, async (req) => {
     await requireServerAdmin(req.user.sub);
-    const [dbSize, workspaceCount, userCount, taskCount, attachmentBytes] = await Promise.all([
+    const [dbSize, workspaceCount, userCount, taskCount, attachmentBytes, recentActivity] = await Promise.all([
       scalar<string>(`SELECT pg_size_pretty(pg_database_size(current_database()))`),
       scalar<string>('SELECT count(*)::text FROM workspaces WHERE deleted_at IS NULL'),
       scalar<string>('SELECT count(*)::text FROM users WHERE deleted_at IS NULL'),
       scalar<string>('SELECT count(*)::text FROM tasks WHERE deleted_at IS NULL'),
       scalar<string>('SELECT coalesce(sum(size_bytes),0)::text FROM attachments WHERE deleted_at IS NULL'),
+      q(`SELECT a.id, w.name AS company, a.verb AS action, u.name AS actor, a.created_at
+         FROM activity_events a JOIN workspaces w ON w.id=a.workspace_id
+         LEFT JOIN users u ON u.id=a.actor_id WHERE w.deleted_at IS NULL
+         ORDER BY a.created_at DESC, a.id DESC LIMIT 20`),
     ]);
 
     let disk: any = null;
@@ -84,7 +83,7 @@ export default async function adminRoutes(app: FastifyInstance) {
         freeMemory: os.freemem(),
         node: process.version,
       },
-      services: { postgres: true, ollama, minio, whisper: env.WHISPER_URL },
+      services: { api: true, postgres: true, ollama, minio, whisper: env.WHISPER_URL },
       database: {
         size: dbSize,
         workspaces: Number(workspaceCount ?? 0),
@@ -93,6 +92,7 @@ export default async function adminRoutes(app: FastifyInstance) {
         attachmentBytes: Number(attachmentBytes ?? 0),
       },
       disk,
+      recentActivity,
       backups: await dirSize(env.BACKUP_DIR),
     };
   });
@@ -215,6 +215,7 @@ export default async function adminRoutes(app: FastifyInstance) {
     await requireServerAdmin(req.user.sub);
     const body = parse(z.object({ isServerAdmin: z.boolean().optional(), suspended: z.boolean().optional() }), req.body);
     const id = (req.params as any).id;
+    if (id === req.user.sub && body.isServerAdmin === false) throw forbidden('Developer access is protected');
     if (body.isServerAdmin !== undefined) {
       await q('UPDATE users SET is_server_admin=$1 WHERE id=$2', [body.isServerAdmin, id]);
     }
@@ -226,27 +227,53 @@ export default async function adminRoutes(app: FastifyInstance) {
     return q(
       `SELECT w.id, w.name, w.slug, w.created_at, w.storage_used_bytes, w.storage_quota_bytes,
               (SELECT count(*) FROM workspace_members m WHERE m.workspace_id=w.id) AS members,
-              (SELECT count(*) FROM tasks t WHERE t.workspace_id=w.id) AS tasks
+              (SELECT count(*) FROM tasks t WHERE t.workspace_id=w.id AND t.deleted_at IS NULL) AS tasks
        FROM workspaces w WHERE w.deleted_at IS NULL ORDER BY w.created_at`,
     );
+  });
+
+  app.get('/admin/workspaces/:id', { preHandler: [app.authenticate] }, async (req) => {
+    await requireServerAdmin(req.user.sub);
+    const id = uuidParam((req.params as any).id);
+    const company = await one('SELECT id, name, owner_id FROM workspaces WHERE id=$1 AND deleted_at IS NULL', [id]);
+    if (!company) throw notFound('Company not found');
+    const members = await q(
+      `SELECT u.id, u.name, u.email, m.role, m.status FROM workspace_members m
+       JOIN users u ON u.id=m.user_id WHERE m.workspace_id=$1 AND u.deleted_at IS NULL ORDER BY u.name`,
+      [id],
+    );
+    return { ...company, members };
   });
 
   app.post('/admin/workspaces/:id/admins', { preHandler: [app.authenticate] }, async (req) => {
     await requireServerAdmin(req.user.sub);
     const id = uuidParam((req.params as any).id);
-    const { email } = parse(z.object({ email: z.string().trim().email() }), req.body);
-    const member = await one(
-      `INSERT INTO workspace_members (workspace_id, user_id, role, status)
-       SELECT w.id, u.id, 'admin', 'active' FROM workspaces w CROSS JOIN users u
-       WHERE w.id=$1 AND w.deleted_at IS NULL AND u.email=$2 AND u.deleted_at IS NULL
-       ON CONFLICT (workspace_id, user_id) DO UPDATE
-       SET role=CASE WHEN workspace_members.role='owner' THEN workspace_members.role ELSE EXCLUDED.role END,
-           status='active'
-       RETURNING role, status`,
-      [id, email.toLowerCase()],
-    );
-    if (!member) throw notFound('Company or registered account not found');
-    return member;
+    const { email, role } = parse(z.object({
+      email: z.string().trim().email(), role: z.enum(['admin', 'owner']).default('admin'),
+    }), req.body);
+    return tx(async (client) => {
+      const { rows: [company] } = await client.query('SELECT id, owner_id FROM workspaces WHERE id=$1 AND deleted_at IS NULL FOR UPDATE', [id]);
+      const { rows: [user] } = await client.query('SELECT id FROM users WHERE email=$1 AND deleted_at IS NULL', [email.toLowerCase()]);
+      if (!company || !user) throw notFound('Company or registered account not found');
+      if (role === 'owner') {
+        await client.query("UPDATE workspace_members SET role='admin' WHERE workspace_id=$1 AND user_id<>$2 AND role='owner'", [id, user.id]);
+        await client.query('UPDATE workspaces SET owner_id=$2 WHERE id=$1', [id, user.id]);
+      }
+      const { rows: [member] } = await client.query(
+        `INSERT INTO workspace_members (workspace_id, user_id, role, status)
+         VALUES ($1,$2,$3,'active')
+         ON CONFLICT (workspace_id,user_id) DO UPDATE SET
+           role=CASE WHEN workspace_members.role='owner' THEN workspace_members.role ELSE EXCLUDED.role END,
+           status='active' RETURNING role, status`,
+        [id, user.id, role],
+      );
+      await client.query(
+        `INSERT INTO audit_logs (workspace_id, actor_id, action, entity_type, entity_id, after)
+         VALUES ($1,$2,$3,'member',$4,$5::jsonb)`,
+        [id, req.user.sub, role === 'owner' ? 'company.owner_transferred' : 'member.admin_granted', user.id, JSON.stringify({ role: member.role })],
+      );
+      return member;
+    });
   });
 
   app.post('/admin/cleanup', { preHandler: [app.authenticate] }, async (req) => {

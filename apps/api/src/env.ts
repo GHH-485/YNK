@@ -23,6 +23,7 @@ const schema = z.object({
   JWT_REFRESH_TTL: z.coerce.number().default(2592000),
 
   YNK_BOOTSTRAP_EMAIL: z.string().default('owner@ynk.local'),
+  YNK_DEVELOPER_USER_ID: z.string().uuid().optional(),
   YNK_BOOTSTRAP_PASSWORD: z.string().default('ChangeMe123!'),
   YNK_BOOTSTRAP_WORKSPACE: z.string().default('YNK HQ'),
 

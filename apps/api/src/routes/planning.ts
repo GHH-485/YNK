@@ -2,7 +2,7 @@ import { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { one, q } from '../db';
 import { badRequest, notFound, parse, uuidParam } from '../lib/http';
-import { requireScopeAccess, requireTaskAccess, requireWorkspaceAccess } from '../lib/permissions';
+import { requireScopeAccess, requireTaskAccess, requireTaskManager, requireWorkspaceAccess, visibleListIds } from '../lib/permissions';
 import { logActivity } from '../lib/activity';
 
 export default async function planningRoutes(app: FastifyInstance) {
@@ -136,7 +136,7 @@ export default async function planningRoutes(app: FastifyInstance) {
     return one(
       `INSERT INTO goals (workspace_id, name, description, due_date, owner_id, color)
        VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`,
-      [body.workspaceId, body.name, body.description ?? null, body.dueDate ?? null, body.ownerId ?? req.user.sub, body.color ?? '#6366f1'],
+      [body.workspaceId, body.name, body.description ?? null, body.dueDate ?? null, body.ownerId ?? req.user.sub, body.color ?? '#0a6a65'],
     );
   });
 
@@ -362,7 +362,8 @@ export default async function planningRoutes(app: FastifyInstance) {
   // ── Workload / capacity ──────────────────────────────────────────────────
   app.get('/reports/workload', { preHandler: [app.authenticate] }, async (req) => {
     const { workspaceId, spaceId, from, to } = req.query as Record<string, string>;
-    await requireWorkspaceAccess(req.user.sub, workspaceId, 'edit');
+    await requireTaskManager(req.user.sub, workspaceId);
+    const listIds = await visibleListIds(req.user.sub, workspaceId);
     const start = from ?? new Date().toISOString().slice(0, 10);
     const end = to ?? new Date(Date.now() + 7 * 864e5).toISOString().slice(0, 10);
     const members = await q<any>(
@@ -379,8 +380,8 @@ export default async function planningRoutes(app: FastifyInstance) {
        JOIN lists l ON l.id=t.primary_list_id
        LEFT JOIN statuses s ON s.id=t.status_id
        WHERE t.workspace_id=$1 AND t.deleted_at IS NULL AND t.completed_at IS NULL
-         AND ($2::uuid IS NULL OR l.space_id=$2)`,
-      [workspaceId, spaceId ?? null],
+         AND ($2::uuid IS NULL OR l.space_id=$2) AND l.id=ANY($3::uuid[])`,
+      [workspaceId, spaceId ?? null, listIds],
     );
     const weekdays = 5;
     const workload = members.map((m) => {
@@ -402,7 +403,8 @@ export default async function planningRoutes(app: FastifyInstance) {
   // ── Reporting for dashboard widgets ──────────────────────────────────────
   app.get('/reports/chart', { preHandler: [app.authenticate] }, async (req) => {
     const { workspaceId, groupBy, listId, spaceId, metric } = req.query as Record<string, string>;
-    await requireWorkspaceAccess(req.user.sub, workspaceId, 'edit');
+    await requireTaskManager(req.user.sub, workspaceId);
+    const listIds = await visibleListIds(req.user.sub, workspaceId);
     const groupColumn =
       groupBy === 'priority' ? 't.priority' :
       groupBy === 'task_type' ? 't.task_type' :
@@ -421,9 +423,9 @@ export default async function planningRoutes(app: FastifyInstance) {
        ${joinAssignee}
        WHERE t.workspace_id=$1 AND t.deleted_at IS NULL
          AND ($2::uuid IS NULL OR t.primary_list_id=$2)
-         AND ($3::uuid IS NULL OR l.space_id=$3)
+         AND ($3::uuid IS NULL OR l.space_id=$3) AND l.id=ANY($4::uuid[])
        GROUP BY 1 ORDER BY count DESC LIMIT 20`,
-      [workspaceId, listId ?? null, spaceId ?? null],
+      [workspaceId, listId ?? null, spaceId ?? null, listIds],
     );
     const valueKey = metric === 'minutes' ? 'minutes' : metric === 'points' ? 'points' : 'count';
     return {
@@ -433,7 +435,8 @@ export default async function planningRoutes(app: FastifyInstance) {
 
   app.get('/reports/overview', { preHandler: [app.authenticate] }, async (req) => {
     const { workspaceId, spaceId } = req.query as Record<string, string>;
-    await requireWorkspaceAccess(req.user.sub, workspaceId, 'edit');
+    await requireTaskManager(req.user.sub, workspaceId);
+    const listIds = await visibleListIds(req.user.sub, workspaceId);
     const stats = await one<any>(
       `SELECT count(*) AS total,
               count(*) FILTER (WHERE s.bucket IN ('done','closed')) AS done,
@@ -442,16 +445,17 @@ export default async function planningRoutes(app: FastifyInstance) {
               coalesce(sum(t.time_estimate),0) AS estimate_minutes
        FROM tasks t JOIN lists l ON l.id=t.primary_list_id
        LEFT JOIN statuses s ON s.id=t.status_id
-       WHERE t.workspace_id=$1 AND t.deleted_at IS NULL AND ($2::uuid IS NULL OR l.space_id=$2)`,
-      [workspaceId, spaceId ?? null],
+       WHERE t.workspace_id=$1 AND t.deleted_at IS NULL AND ($2::uuid IS NULL OR l.space_id=$2)
+         AND l.id=ANY($3::uuid[])`,
+      [workspaceId, spaceId ?? null, listIds],
     );
     const [statusBreakdown, prio, activity, velocity] = await Promise.all([
       q(`SELECT s.name AS label, s.color, count(t.id) AS count FROM statuses s
-         LEFT JOIN tasks t ON t.status_id=s.id AND t.deleted_at IS NULL
-         WHERE s.workspace_id=$1 AND s.scope_type='space' GROUP BY s.id, s.name, s.color ORDER BY s.position`,
-        [workspaceId]),
+         JOIN tasks t ON t.status_id=s.id AND t.deleted_at IS NULL AND t.primary_list_id=ANY($2::uuid[])
+         WHERE s.workspace_id=$1 GROUP BY s.id, s.name, s.color ORDER BY s.position`,
+        [workspaceId, listIds]),
       q(`SELECT priority AS label, count(*) AS count FROM tasks
-         WHERE workspace_id=$1 AND deleted_at IS NULL GROUP BY priority`, [workspaceId]),
+         WHERE workspace_id=$1 AND deleted_at IS NULL AND primary_list_id=ANY($2::uuid[]) GROUP BY priority`, [workspaceId, listIds]),
       q(`SELECT date_trunc('day', created_at)::date AS day, count(*) AS count
          FROM activity_events WHERE workspace_id=$1 AND created_at > now() - interval '14 days'
          GROUP BY 1 ORDER BY 1`, [workspaceId]),
@@ -464,7 +468,8 @@ export default async function planningRoutes(app: FastifyInstance) {
         ...stats,
         completionRate: stats.total ? Math.round((Number(stats.done) / Number(stats.total)) * 100) : 0,
         trackedSeconds: Number((await one<any>(
-          `SELECT coalesce(sum(duration_seconds),0) AS s FROM time_entries WHERE workspace_id=$1`, [workspaceId],
+          `SELECT coalesce(sum(te.duration_seconds),0) AS s FROM time_entries te JOIN tasks t ON t.id=te.task_id
+           WHERE te.workspace_id=$1 AND t.primary_list_id=ANY($2::uuid[])`, [workspaceId, listIds],
         ))?.s ?? 0),
       },
       statusBreakdown,

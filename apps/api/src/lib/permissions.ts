@@ -1,18 +1,34 @@
 import { one, q } from '../db';
 import { forbidden, notFound, unauthorized } from './http';
+import { env } from '../env';
 
 export type Access = 'view' | 'comment' | 'edit' | 'full';
-export type WorkspaceRole = 'owner' | 'admin' | 'member' | 'guest';
+export type WorkspaceRole = 'owner' | 'admin' | 'manager' | 'member' | 'guest';
 
 const RANK: Record<Access, number> = { view: 1, comment: 2, edit: 3, full: 4 };
 const ROLE_ACCESS: Record<WorkspaceRole, Access> = {
   owner: 'full',
   admin: 'full',
+  manager: 'edit',
   member: 'edit',
   guest: 'view',
 };
 
 export const atLeast = (have: Access, need: Access) => RANK[have] >= RANK[need];
+export const canManageTasks = (role: WorkspaceRole) => role === 'owner' || role === 'admin' || role === 'manager';
+
+export function isDeveloperAccount(user: { id: string; email: string; is_server_admin: boolean }): boolean {
+  if (!user.is_server_admin) return false;
+  if (env.YNK_DEVELOPER_USER_ID) return user.id === env.YNK_DEVELOPER_USER_ID;
+  return user.email.toLowerCase() === env.YNK_BOOTSTRAP_EMAIL.toLowerCase();
+}
+
+export async function requireDeveloper(userId: string): Promise<void> {
+  const user = await one<{ id: string; email: string; is_server_admin: boolean }>(
+    'SELECT id, email, is_server_admin FROM users WHERE id=$1 AND deleted_at IS NULL', [userId],
+  );
+  if (!user || !isDeveloperAccount(user)) throw forbidden('Developer account only');
+}
 
 export interface ScopeRef {
   workspaceId: string;
@@ -60,13 +76,18 @@ export async function requireWorkspaceAccess(
   need: Access = 'view',
 ): Promise<AccessResult> {
   const result = await resolveWorkspaceAccess(userId, workspaceId);
+  if (need === 'full' && result.role !== 'owner' && result.role !== 'admin') throw forbidden('Company administrators only');
   if (!atLeast(result.access, need)) throw forbidden(`Requires ${need} access to this workspace`);
   return result;
 }
 
 export async function requireCompanyAdmin(userId: string, workspaceId: string): Promise<AccessResult> {
-  const access = await requireWorkspaceAccess(userId, workspaceId, 'full');
-  if (access.role !== 'owner' && access.role !== 'admin') throw forbidden('Company administrators only');
+  return requireWorkspaceAccess(userId, workspaceId, 'full');
+}
+
+export async function requireTaskManager(userId: string, workspaceId: string): Promise<AccessResult> {
+  const access = await requireWorkspaceAccess(userId, workspaceId, 'edit');
+  if (!canManageTasks(access.role)) throw forbidden('Task management requires a Manager or company administrator');
   return access;
 }
 
@@ -174,6 +195,10 @@ export async function requireTaskAccess(userId: string, taskId: number, need: Ac
     },
     need,
   );
+  if (need === 'edit' && access.role === 'member' && task.created_by !== userId &&
+      !await one('SELECT 1 FROM task_assignees WHERE task_id=$1 AND user_id=$2', [taskId, userId])) {
+    throw forbidden('Staff can update tasks assigned to them or tasks they created');
+  }
   return { task, access };
 }
 
@@ -209,6 +234,22 @@ export async function visibleSpaceIds(userId: string, workspaceId: string): Prom
     [workspaceId, userId],
   );
   return rows.map((r) => r.id);
+}
+
+export async function visibleListIds(userId: string, workspaceId: string): Promise<string[]> {
+  const rows = await q<{ id: string }>(
+    `SELECT l.id FROM lists l JOIN spaces s ON s.id=l.space_id
+     JOIN workspace_members wm ON wm.workspace_id=l.workspace_id AND wm.user_id=$2 AND wm.status='active'
+     LEFT JOIN space_members sm ON sm.space_id=s.id AND sm.user_id=wm.user_id
+     LEFT JOIN folders f ON f.id=l.folder_id
+     WHERE l.workspace_id=$1 AND l.deleted_at IS NULL AND s.deleted_at IS NULL
+       AND (wm.role IN ('owner','admin') OR (
+         (sm.user_id IS NOT NULL OR (s.privacy='public' AND wm.role<>'guest'))
+         AND (l.privacy IS DISTINCT FROM 'private' OR l.created_by=wm.user_id OR sm.perm='full')
+         AND (f.privacy IS DISTINCT FROM 'private' OR f.created_by=wm.user_id OR sm.perm='full')
+       ))`, [workspaceId, userId],
+  );
+  return rows.map((row) => row.id);
 }
 
 export async function currentWorkspace(

@@ -10,9 +10,10 @@ import {
 } from '../lib/utils';
 import type { Comment, CustomFieldDef, Status, Tag, Task, TimeEntry } from '../lib/types';
 import {
-  useComments, useCreateTask, useMembers, useTask, useUpdateTask, useInvalidate, useTree,
+  useComments, useCreateTask, useMembers, useTask, useUpdateTask, useInvalidate, useTree, useWorkspace,
 } from '../lib/queries';
-import { api, isDemo } from '../lib/api';
+import { api, isDemo, submitTaskReview, type ReviewDecision } from '../lib/api';
+import { managesTasks } from '../lib/access';
 import { useApp } from '../store/app';
 import {
   Avatar, AvatarStack, Badge, Button, Checkbox, IconButton, Menu, MenuItem, Modal,
@@ -47,6 +48,8 @@ export function TaskModal() {
   const { data: comments = [] } = useComments(taskId);
   const { data: members = [] } = useMembers();
   const { data: tree } = useTree();
+  const { data: workspace } = useWorkspace();
+  const canManage = task?.canManage ?? managesTasks(workspace?.role);
   const update = useUpdateTask();
   const createTask = useCreateTask();
   const invalidate = useInvalidate();
@@ -54,7 +57,10 @@ export function TaskModal() {
   const [draftTitle, setDraftTitle] = useState('');
   const [draftDescription, setDraftDescription] = useState('');
   const [commentText, setCommentText] = useState('');
-  const [assignComment, setAssignComment] = useState(false);
+  const [handoffTo, setHandoffTo] = useState('');
+  const [reviewNote, setReviewNote] = useState('');
+  const [reviewPending, setReviewPending] = useState(false);
+  const [actionError, setActionError] = useState('');
   const [subtaskTitle, setSubtaskTitle] = useState('');
   const [checklistInput, setChecklistInput] = useState('');
   const [newTag, setNewTag] = useState('');
@@ -76,6 +82,9 @@ export function TaskModal() {
     if (!task) return;
     setDraftTitle(task.title);
     setDraftDescription(task.description_text ?? '');
+    setHandoffTo('');
+    setReviewNote('');
+    setActionError('');
   }, [task?.id]);
 
   useEffect(() => {
@@ -101,7 +110,11 @@ export function TaskModal() {
   if (!taskId) return null;
 
   const patch = (values: Record<string, any>) => {
-    update.mutate({ id: taskId, patch: values }, { onSuccess: () => setSavedFlash(true) });
+    setActionError('');
+    update.mutate({ id: taskId, patch: values }, {
+      onSuccess: () => setSavedFlash(true),
+      onError: (error) => setActionError(error instanceof Error ? error.message : 'Could not update task.'),
+    });
   };
 
   const assigneeIds = task?.assignees?.map((a) => a.user_id) ?? [];
@@ -115,11 +128,14 @@ export function TaskModal() {
     if (!commentText.trim() || !task) return;
     setCommentPending(true);
     try {
-      await api.comments.add(task.id, commentText.trim(), { assignedTo: assignComment ? members[0]?.id : undefined });
+      await api.comments.add(task.id, commentText.trim(), { assignedTo: handoffTo || undefined });
       setCommentText('');
-      setAssignComment(false);
+      setHandoffTo('');
       invalidate('comments');
       invalidate('task');
+      invalidate('assigned-comments');
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : 'Could not post comment.');
     } finally {
       setCommentPending(false);
     }
@@ -140,6 +156,19 @@ export function TaskModal() {
     if (!task) return;
     await api.files.upload(file, file.name, { type: 'task', id: String(task.id) });
     invalidate('task');
+  };
+
+  const review = async (decision: ReviewDecision) => {
+    if (!task || reviewPending) return;
+    setReviewPending(true);
+    setActionError('');
+    try {
+      await submitTaskReview(task.id, decision, reviewNote.trim() || undefined);
+      invalidate('task', 'tasks', 'company-audit');
+      setReviewNote('');
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : 'Could not record review.');
+    } finally { setReviewPending(false); }
   };
 
   if (task?.canEdit === false) return (
@@ -178,14 +207,16 @@ export function TaskModal() {
               width={210}
               trigger={<button className="icon-btn"><MoreHorizontal size={15} /></button>}
             >
-              <MenuItem icon={Copy} onClick={() => {
+              {canManage && <MenuItem icon={Copy} onClick={() => {
                 createTask.mutate({ listId: task.primary_list_id, title: `${task.title} (copy)` });
                 openTask(null);
-              }}>Duplicate</MenuItem>
-              <MenuItem icon={Repeat} onClick={() => patch({ recurrence: 'weekly' })}>Set recurring</MenuItem>
+              }}>Duplicate</MenuItem>}
               <MenuItem icon={Plus} onClick={() => { useApp.getState().addToTray(task.id); openTask(null); }}>Minimize to tray</MenuItem>
               <div className="divider my-1" />
-              <MenuItem icon={Trash2} danger onClick={async () => { await api.tasks.remove(task.id); invalidate('tasks', 'tree'); openTask(null); }}>Delete task</MenuItem>
+              {canManage && <MenuItem icon={Trash2} danger onClick={async () => {
+                if (!window.confirm('Delete this task?')) return;
+                await api.tasks.remove(task.id); invalidate('tasks', 'tree'); openTask(null);
+              }}>Delete task</MenuItem>}
             </Menu>
             <IconButton icon={X} label="Close" onClick={() => openTask(null)} />
           </div>
@@ -197,15 +228,18 @@ export function TaskModal() {
                 <textarea
                   value={draftTitle}
                   onChange={(e) => setDraftTitle(e.target.value)}
-                  onBlur={() => draftTitle.trim() && draftTitle !== task.title && patch({ title: draftTitle.trim() })}
+                  readOnly={!canManage}
+                  onBlur={() => canManage && draftTitle.trim() && draftTitle !== task.title && patch({ title: draftTitle.trim() })}
                   rows={1}
                   className="w-full resize-none bg-transparent text-xl font-semibold leading-snug tracking-tight outline-none placeholder:text-faint"
                   placeholder="Task title"
                 />
                 <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-muted">
-                  <StatusPicker value={task.status_id} statuses={statuses} onChange={(id) => patch({ status_id: id })} />
-                  <div className="flex items-center gap-1"><Flag size={12} /><PriorityPicker value={task.priority} onChange={(p) => patch({ priority: p })} /></div>
-                  <div className="flex items-center gap-1"><CalendarDays size={12} /><DateField value={task.due_date} onChange={(iso) => patch({ due_date: iso })} label="Due date" /></div>
+                  <StatusPicker value={task.status_id} statuses={statuses.filter((status) => canManage || task.review_state === 'approved' || status.id === task.status_id || !['done', 'closed'].includes(status.bucket))} onChange={(id) => patch({ status_id: id })} />
+                  {canManage && <div className="flex items-center gap-1"><Flag size={12} /><PriorityPicker value={task.priority} onChange={(p) => patch({ priority: p })} /></div>}
+                  {canManage && <div className="flex items-center gap-1"><CalendarDays size={12} /><DateField value={task.due_date} onChange={(iso) => patch({ due_date: iso })} label="Due date" /></div>}
+                  {task.review_state === 'approved' && <Badge color="#22c55e">Approved</Badge>}
+                  {task.review_state === 'changes_requested' && <Badge color="#f59e0b">Changes requested</Badge>}
                   {task.time_estimate ? <Badge color="#64748b">{fmtMinutes(task.time_estimate)} est.</Badge> : null}
                   {task.time_tracked ? <Badge color="#22c55e">{fmtDuration(task.time_tracked)} tracked</Badge> : null}
                   <button
@@ -219,6 +253,16 @@ export function TaskModal() {
                     {running ? 'Stop timer' : 'Start timer'}
                   </button>
                 </div>
+                {task.review_note && <p className="mt-2 whitespace-pre-wrap break-words text-xs text-muted">Review note: {task.review_note}</p>}
+                {actionError && <p role="alert" className="mt-2 text-xs text-danger">{actionError}</p>}
+                {!isDemo() && canManage && task.status_name?.trim().toLowerCase() === 'in review' && (
+                  <div className="mt-3 flex flex-wrap items-center gap-2 rounded-lg border border-line p-2">
+                    <input aria-label="Review note" maxLength={2000} className="input min-w-36 flex-1"
+                      value={reviewNote} onChange={(event) => setReviewNote(event.target.value)} placeholder="Review note (optional)" />
+                    <Button size="sm" variant="primary" disabled={reviewPending} onClick={() => review('approved')}>Approve</Button>
+                    <Button size="sm" variant="outline" disabled={reviewPending} onClick={() => review('changes_requested')}>Request changes</Button>
+                  </div>
+                )}
               </div>
 
               <div className="px-4 sm:px-6">
@@ -238,13 +282,6 @@ export function TaskModal() {
                         rows={6}
                         className="textarea min-h-[110px] bg-transparent px-0 leading-relaxed focus:ring-0"
                       />
-                      <div className="mt-1 flex flex-wrap gap-1.5">
-                        {['Summarise with AI', 'Extract action items', 'Fix grammar'].map((label) => (
-                          <button key={label} className="rounded-full border border-line px-2 py-0.5 text-2xs text-muted hover:border-brand/40 hover:text-brand">
-                            ✨ {label}
-                          </button>
-                        ))}
-                      </div>
                     </div>
 
                     {checklists.length > 0 && (
@@ -305,7 +342,7 @@ export function TaskModal() {
                           </button>
                         ))}
                       </div>
-                      <div className="mt-1 flex items-center gap-1.5">
+                      {canManage && <div className="mt-1 flex items-center gap-1.5">
                         <Plus size={12} className="text-faint" />
                         <input
                           value={subtaskTitle}
@@ -314,7 +351,7 @@ export function TaskModal() {
                           placeholder="Add subtask…"
                           className="flex-1 bg-transparent py-1 text-xs outline-none placeholder:text-faint"
                         />
-                      </div>
+                      </div>}
                     </div>
 
                     {task.dependencies && task.dependencies.length > 0 && (
@@ -392,12 +429,13 @@ export function TaskModal() {
                         className="w-full resize-none bg-transparent px-1 text-[13px] outline-none placeholder:text-faint"
                       />
                       <div className="mt-1 flex items-center gap-2">
-                        <button
-                          onClick={() => setAssignComment((v) => !v)}
-                          className={cn('rounded-md px-1.5 py-0.5 text-2xs', assignComment ? 'bg-warning/15 text-warning' : 'text-faint hover:text-ink')}
-                        >
-                          Assign as action
-                        </button>
+                        <select aria-label="Hand off comment to" className="input max-w-48"
+                          value={handoffTo} onChange={(event) => setHandoffTo(event.target.value)}>
+                          <option value="">No handoff</option>
+                          {members.filter((member) => member.role !== 'guest' && (!member.status || member.status === 'active')).map((member) => (
+                            <option key={member.id} value={member.id}>{member.name}</option>
+                          ))}
+                        </select>
                         <div className="flex-1" />
                         <Button size="sm" variant="primary" onClick={submitComment} disabled={!commentText.trim()} loading={commentPending}>Comment</Button>
                       </div>
@@ -512,7 +550,7 @@ export function TaskModal() {
             </div>
 
             {/* Right rail */}
-            <aside className="w-full shrink-0 border-t border-line bg-bg/40 p-4 lg:w-[258px] lg:overflow-y-auto lg:border-l lg:border-t-0 lg:scroll-thin">
+            {canManage && <aside className="w-full shrink-0 border-t border-line bg-bg/40 p-4 lg:w-[258px] lg:overflow-y-auto lg:border-l lg:border-t-0 lg:scroll-thin">
               <div className="space-y-4">
                 <div>
                   <p className="label mb-1.5">Assignees</p>
@@ -626,7 +664,7 @@ export function TaskModal() {
                   <p className="mt-1">Created {task.created_at ? relTime(task.created_at) : 'recently'} · Updated {task.updated_at ? relTime(task.updated_at) : 'just now'}</p>
                 </div>
               </div>
-            </aside>
+            </aside>}
           </div>
         </div>
       )}

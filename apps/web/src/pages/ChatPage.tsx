@@ -6,7 +6,8 @@ import {
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { getSocket } from '../lib/realtime';
-import { useTree } from '../lib/queries';
+import { useTree, useWorkspace } from '../lib/queries';
+import { managesTasks } from '../lib/access';
 import { useApp } from '../store/app';
 import { Avatar, Badge, Button, IconButton, Menu, MenuItem, Tooltip } from '../components/ui';
 import { cn, relTime } from '../lib/utils';
@@ -28,6 +29,7 @@ export function ChatPage() {
   const { id } = useParams();
   const navigate = useNavigate();
   const { data: tree } = useTree();
+  const { data: workspace } = useWorkspace();
   const [channels, setChannels] = useState<Channel[]>([]);
   const [messages, setMessages] = useState<Message[]>([]);
   const [text, setText] = useState('');
@@ -188,7 +190,7 @@ export function ChatPage() {
                               width={200}
                               trigger={<button className="flex items-center gap-0.5 rounded px-1 text-2xs text-muted hover:bg-elevated"><Plus size={10} /> task</button>}
                             >
-                              <MenuItem icon={Check} onClick={() => setPicker(message)}>Convert to task…</MenuItem>
+                              {managesTasks(workspace?.role) && <MenuItem icon={Check} onClick={() => setPicker(message)}>Convert to task…</MenuItem>}
                               <MenuItem icon={Sparkles}>Summarise thread</MenuItem>
                             </Menu>
                           </div>

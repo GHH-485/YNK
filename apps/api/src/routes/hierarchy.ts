@@ -136,7 +136,7 @@ export default async function hierarchyRoutes(app: FastifyInstance) {
        VALUES ($1,$2,upper($3),$4,$5,$6,$7,$8) RETURNING *`,
       [
         body.workspaceId, body.name, body.key, body.icon ?? 'layers',
-        body.color ?? '#6366f1', body.privacy ?? 'public', JSON.stringify(body.settings ?? {}),
+        body.color ?? '#0a6a65', body.privacy ?? 'public', JSON.stringify(body.settings ?? {}),
         req.user.sub,
       ],
     );
@@ -145,7 +145,7 @@ export default async function hierarchyRoutes(app: FastifyInstance) {
        VALUES ($1,'space',$2,'Backlog','#94a3b8','not_started',0,true),
               ($1,'space',$2,'To Do','#60a5fa','not_started',1,false),
               ($1,'space',$2,'In Progress','#f59e0b','active',2,false),
-              ($1,'space',$2,'In Review','#a78bfa','active',3,false),
+              ($1,'space',$2,'In Review','#16877f','active',3,false),
               ($1,'space',$2,'Complete','#22c55e','done',4,false),
               ($1,'space',$2,'Closed','#475569','closed',5,false)`,
       [body.workspaceId, space!.id],
@@ -452,7 +452,7 @@ export default async function hierarchyRoutes(app: FastifyInstance) {
     if (me.role !== 'owner' && me.role !== 'admin') throw forbidden('Company administrators only');
     const body = parse(
       z.object({
-        role: z.enum(['admin', 'member', 'guest']).optional(),
+        role: z.enum(['admin', 'manager', 'member', 'guest']).optional(),
         status: z.enum(['active', 'invited', 'suspended']).optional(),
         customRoleId: z.string().uuid().nullable().optional(),
         capacityHoursDay: z.number().min(0).max(24).optional(),
@@ -475,7 +475,13 @@ export default async function hierarchyRoutes(app: FastifyInstance) {
     if (body.customRoleId && !await one('SELECT 1 FROM custom_roles WHERE id=$1 AND workspace_id=$2', [body.customRoleId, workspaceId])) {
       throw badRequest('Unknown company role');
     }
-    if (body.role) await q('UPDATE workspace_members SET role=$1 WHERE workspace_id=$2 AND user_id=$3', [body.role, workspaceId, userId]);
+    if (body.role && body.role !== target.role) {
+      await q(`WITH changed AS (
+          UPDATE workspace_members SET role=$1::workspace_role WHERE workspace_id=$2 AND user_id=$3 AND role=$4::workspace_role RETURNING user_id
+        ) INSERT INTO audit_logs (workspace_id, actor_id, action, entity_type, entity_id, before, after)
+          SELECT $2,$5,'member.role_changed','member',user_id::text,jsonb_build_object('role',$4::workspace_role::text),jsonb_build_object('role',$1::workspace_role::text)
+          FROM changed`, [body.role, workspaceId, userId, target.role, req.user.sub]);
+    }
     if (body.status) await q('UPDATE workspace_members SET status=$1 WHERE workspace_id=$2 AND user_id=$3', [body.status, workspaceId, userId]);
     if (body.customRoleId !== undefined) await q('UPDATE workspace_members SET custom_role_id=$1 WHERE workspace_id=$2 AND user_id=$3', [body.customRoleId, workspaceId, userId]);
     if (body.capacityHoursDay !== undefined) await q('UPDATE workspace_members SET capacity_hours_day=$1 WHERE workspace_id=$2 AND user_id=$3', [body.capacityHoursDay, workspaceId, userId]);
@@ -491,7 +497,7 @@ export default async function hierarchyRoutes(app: FastifyInstance) {
   app.post('/members/invite', { preHandler: [app.authenticate] }, async (req) => {
     const body = parse(
       z.object({
-        workspaceId: z.string().uuid(), email: z.string().trim().email(), role: z.enum(['admin', 'member', 'guest']),
+        workspaceId: z.string().uuid(), email: z.string().trim().email(), role: z.enum(['admin', 'manager', 'member', 'guest']),
         name: z.string().optional(),
       }),
       req.body,
@@ -507,6 +513,9 @@ export default async function hierarchyRoutes(app: FastifyInstance) {
       [body.workspaceId, existing.id, body.role],
     );
     if (!invited) throw badRequest('This user already has a membership or invitation');
+    await q(`INSERT INTO audit_logs (workspace_id, actor_id, action, entity_type, entity_id, after)
+      VALUES ($1,$2,'member.invited','member',$3,jsonb_build_object('role',$4::text))`,
+    [body.workspaceId, req.user.sub, existing.id, body.role]);
     return { ok: true };
   });
 
@@ -545,6 +554,8 @@ export default async function hierarchyRoutes(app: FastifyInstance) {
       await client.query('DELETE FROM space_members m USING spaces s WHERE m.space_id=s.id AND s.workspace_id=$1 AND m.user_id=$2', [workspaceId, userId]);
       await client.query('DELETE FROM channel_members m USING channels c WHERE m.channel_id=c.id AND c.workspace_id=$1 AND m.user_id=$2', [workspaceId, userId]);
       await client.query('DELETE FROM task_assignees a USING tasks t WHERE a.task_id=t.id AND t.workspace_id=$1 AND a.user_id=$2', [workspaceId, userId]);
+      await client.query(`INSERT INTO audit_logs (workspace_id, actor_id, action, entity_type, entity_id)
+        VALUES ($1,$2,'member.removed','member',$3)`, [workspaceId, req.user.sub, userId]);
     });
     getIo()?.in(`user:${userId}`).disconnectSockets(true);
     disconnectCollaborator(userId);

@@ -53,11 +53,28 @@ export const companies = {
   accept: (id: string) => request<{ id: string }>(`/workspace-invitations/${id}/accept`, { method: 'POST' }),
   create: (name: string) => request<Company>('/workspaces', { method: 'POST', body: JSON.stringify({ name }) }),
   removeMember: (userId: string) => request(`/members/${userId}?workspaceId=${workspaceId}`, { method: 'DELETE' }),
-  platformList: () => request<Company[]>('/admin/workspaces'),
-  promoteAdmin: (id: string, email: string) => request<{ role: string }>(`/admin/workspaces/${id}/admins`, {
-    method: 'POST', body: JSON.stringify({ email }),
+  platformList: () => request<Array<Company & { members: number | string; tasks: number | string }>>('/admin/workspaces'),
+  platformOverview: () => request<{
+    database: { workspaces: number; users: number; tasks: number };
+    services: { api: boolean; postgres: boolean; minio: { ok: boolean }; ollama: { ok: boolean } };
+    recentActivity: Array<{ id: string; company: string; action: string; actor: string | null; created_at: string }>;
+  }>('/admin/stats'),
+  platformCompany: (id: string) => request<Company & { owner_id: string; members: User[] }>(`/admin/workspaces/${id}`),
+  promoteAdmin: (id: string, email: string, role: 'admin' | 'owner' = 'admin') => request<{ role: string }>(`/admin/workspaces/${id}/admins`, {
+    method: 'POST', body: JSON.stringify({ email, role }),
   }),
 };
+
+export type ReviewDecision = 'approved' | 'changes_requested';
+export const submitTaskReview = (id: number, decision: ReviewDecision, note?: string) =>
+  request<{ review_state: ReviewDecision }>(`/tasks/${id}/review`, {
+    method: 'POST', body: JSON.stringify({ decision, note }),
+  });
+
+export const companyAudit = () => isDemo() ? Promise.resolve([]) :
+  request<Array<{ id: number; action: string; actor_name?: string; entity_type?: string; entity_id?: string; created_at: string }>>(
+    `/audit-logs?workspaceId=${workspaceId}`,
+  );
 
 export async function registerAccount(name: string, email: string, password: string) {
   const session = await request<{ accessToken: string; refreshToken: string }>('/auth/register', {

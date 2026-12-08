@@ -76,6 +76,14 @@ The owner account is seeded on first start from `YNK_BOOTSTRAP_EMAIL` / `YNK_BOO
 
 All data lives in `./data/` (`postgres`, `redis`, `minio`, `ollama`, `caddy`, `whisper-models`, `backups`). Nothing leaves the machine.
 
+File storage is optional. Start it with `docker compose --profile storage up -d --no-deps --no-build ynk-minio`. The storage profile uses a pinned Chainguard MinIO image and limits the container to 384 MiB. Check **Developer console → Service health** after startup.
+
+The API creates its private S3 bucket at startup. To initialize the bucket after adding MinIO to an already running stack, use the API container's configured credentials without restarting it:
+
+```sh
+docker compose exec -T ynk-api node -e "require('/app/apps/api/dist/services/storage.js').ensureBucket()"
+```
+
 ## Local AI setup
 
 Pull models once; they are stored in `./data/ollama`:
@@ -173,8 +181,15 @@ Registration is controlled by `YNK_ALLOW_SIGNUP` on the API service. Invitations
 | --- | --- |
 | Owner | Staff tools and company management. Owner membership is protected. Owners can manage company admins. |
 | Admin | Staff tools plus membership, space, custom-field, automation, API key, integration, and AI agent/settings management. Admin peers and the owner are protected from admin removal. |
-| Member | Tasks and lists within permitted spaces, Docs, Chat, Dashboards, Whiteboards, Goals, Time tracking, and YNK Brain. Personal settings are available. |
+| Manager | Create, assign, review, and manage tasks in permitted spaces. Use the review queue and team reports. Company settings and member management require a company Admin or Owner. |
+| Staff | Use Home, LineUp, permitted work, and collaboration tools. Update the status or description of assigned or self-created tasks, comment, and attach proof. The stored workspace role is `member`. |
 | Guest | Home, read-only tasks in explicitly shared spaces, scoped search, personal notifications, and personal settings. |
-| Platform administrator | Server administration and company Admin grants. Workspace membership governs access to company work. |
+| Platform developer | Open `/platform` to inspect companies, check totals and service health, and grant company Admin or transfer ownership. The prior owner becomes a company Admin on transfer. |
 
 New companies and the first server workspace start with a General space and starter list. Sample records are available in the disconnected frontend preview.
+
+The Developer console requires the server-admin flag and matches `YNK_DEVELOPER_USER_ID` when configured. Otherwise it matches the configured `YNK_BOOTSTRAP_EMAIL`. Companies have no application-level seat, company-count, or task-creation quota. List endpoints paginate results.
+
+Move a task into **In Review** to put it in the team review queue. A Manager or company Admin can approve it or request changes and leave a note. Staff can complete it after approval. Company Admins can read review and membership events in **Settings → Security**.
+
+Existing installations should apply `infra/postgres/migrations/20261208_task_review_and_manager.sql` before restarting the API with this release. The migration keeps current memberships and tasks.
