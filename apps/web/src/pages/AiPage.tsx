@@ -59,8 +59,9 @@ export function AiPage() {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages.length, busy]);
 
+  const localModelOffline = status?.config?.provider === 'ollama' && status?.ollama?.ok === false;
   const ask = async (question: string) => {
-    if (!question.trim() || busy) return;
+    if (!question.trim() || busy || localModelOffline) return;
     const userMessage: ChatMessage = { id: `u-${Date.now()}`, role: 'user', text: question.trim(), at: Date.now() };
     setMessages((m) => [...m, userMessage]);
     setInput('');
@@ -188,10 +189,13 @@ export function AiPage() {
 
             <div className="shrink-0 border-t border-line p-3">
               <div className="mx-auto max-w-2xl">
+                {localModelOffline && (
+                  <p role="status" className="mb-2 text-xs text-warning">The local AI service is unavailable. Reopen YNK Brain after the service is online.</p>
+                )}
                 {messages.length <= 1 && (
                   <div className="mb-2 flex flex-wrap gap-1">
                     {PROMPTS.slice(0, 4).map((prompt) => (
-                      <button key={prompt} onClick={() => ask(prompt)} className="rounded-full border border-line bg-surface px-2 py-1 text-2xs text-muted hover:border-brand/40 hover:text-ink">
+                      <button key={prompt} disabled={localModelOffline || busy} onClick={() => ask(prompt)} className="rounded-full border border-line bg-surface px-2 py-1 text-2xs text-muted hover:border-brand/40 hover:text-ink disabled:opacity-50">
                         {prompt}
                       </button>
                     ))}
@@ -211,7 +215,7 @@ export function AiPage() {
                   <Tooltip label="Voice question (Whisper)">
                     <button className="icon-btn"><Mic size={14} /></button>
                   </Tooltip>
-                  <Button variant="primary" size="sm" onClick={() => ask(input)} disabled={!input.trim() || busy}>
+                  <Button variant="primary" size="sm" onClick={() => ask(input)} disabled={!input.trim() || busy || localModelOffline}>
                     <Send size={11} /> Ask
                   </Button>
                 </div>

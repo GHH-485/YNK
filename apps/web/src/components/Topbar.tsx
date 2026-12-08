@@ -1,12 +1,12 @@
 import { useEffect, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
-  Bell, Check, ChevronRight, Command, Moon, PanelLeft, Play, Search, Sparkles, Square, Sun, Timer, Wifi, WifiOff,
+  Bell, Check, ChevronRight, Command, Moon, PanelLeft, Play, Search, Sparkles, Square, Sun, Timer, Wifi, WifiOff, X,
 } from 'lucide-react';
 import { cn, fmtDuration, relTime } from '../lib/utils';
 import { useApp } from '../store/app';
 import { api, isDemo } from '../lib/api';
-import { useMembers, useNotifications, useTree } from '../lib/queries';
+import { useMe, useNotifications, useTree } from '../lib/queries';
 import { Avatar, Drawer, IconButton, Menu, MenuItem, MenuLabel, Tooltip } from './ui';
 
 const CRUMB_LABELS: Record<string, string> = {
@@ -19,7 +19,7 @@ export function Topbar() {
   const navigate = useNavigate();
   const location = useLocation();
   const { data: tree } = useTree();
-  const { data: members = [] } = useMembers();
+  const { data: me } = useMe();
   const { data: notifications = [] } = useNotifications();
   const toggleSidebar = useApp((s) => s.toggleSidebar);
   const setMobileOpen = useApp((s) => s.setSidebarMobileOpen);
@@ -55,7 +55,6 @@ export function Topbar() {
 
   const activeTask = timer ? tree?.spaces.flatMap((s) => s.lists).length : null;
   const unread = notifications.filter((n) => !n.read_at).length;
-  const me = members[0];
 
   const stopTimer = async () => {
     await api.time.stop();
@@ -63,12 +62,12 @@ export function Topbar() {
   };
 
   return (
-    <header className="flex h-12 shrink-0 items-center gap-2 border-b border-line bg-surface/80 px-2 backdrop-blur-md sm:px-3">
+    <header className="flex h-12 shrink-0 items-center gap-1 border-b border-line bg-surface/80 px-2 backdrop-blur-md sm:gap-2 sm:px-3">
       <IconButton icon={PanelLeft} label="Toggle sidebar" className="hidden md:inline-flex" onClick={toggleSidebar} />
       <IconButton
         icon={PanelLeft}
         label="Open sidebar"
-        className="md:hidden"
+        className="h-11 w-11 md:hidden"
         onClick={() => setMobileOpen(true)}
       />
       <div className="flex min-w-0 items-center gap-1.5 text-[13px]">
@@ -102,6 +101,8 @@ export function Topbar() {
         <span className="kbd ml-1 h-4">⌘K</span>
       </button>
 
+      <IconButton icon={Search} label="Search" className="h-11 w-11 lg:hidden" onClick={() => setCommandOpen(true)} />
+
       <Tooltip label={isDemo() ? 'Demo workspace · no server connected' : 'Connected to local YNK server'}>
         <span className={cn('hidden items-center gap-1 rounded-full px-1.5 py-0.5 text-2xs sm:flex', isDemo() ? 'bg-warning/10 text-warning' : 'bg-success/10 text-success')}>
           {isDemo() ? <WifiOff size={10} /> : <Wifi size={10} />}
@@ -109,11 +110,11 @@ export function Topbar() {
         </span>
       </Tooltip>
 
-      <IconButton icon={Sparkles} label="Ask YNK AI" onClick={() => navigate('/ai')} />
+      <IconButton icon={Sparkles} label="Ask YNK AI" className="hidden sm:inline-flex" onClick={() => navigate('/ai')} />
 
       <button
         onClick={() => setNotifOpen(true)}
-        className="icon-btn relative"
+        className="icon-btn relative h-11 w-11 sm:h-7 sm:w-7"
         aria-label="Notifications"
       >
         <Bell size={15} />
@@ -124,20 +125,20 @@ export function Topbar() {
         )}
       </button>
 
-      <IconButton icon={theme === 'dark' ? Sun : Moon} label="Toggle theme" onClick={toggleTheme} />
+      <IconButton icon={theme === 'dark' ? Sun : Moon} label="Toggle theme" className="h-11 w-11 sm:h-7 sm:w-7" onClick={toggleTheme} />
 
       <Menu
         align="right"
         width={220}
         trigger={
-          <button className="ml-0.5 rounded-full ring-offset-2 ring-offset-surface hover:ring-2 hover:ring-brand/40">
-            <Avatar name={me?.name ?? 'Maya Chen'} src={me?.avatar_url} size={26} />
+          <button aria-label="Account menu" className="ml-0.5 flex h-11 w-11 shrink-0 items-center justify-center rounded-full ring-offset-2 ring-offset-surface hover:ring-2 hover:ring-brand/40 sm:h-auto sm:w-auto">
+            <Avatar name={me?.name ?? 'Account'} src={me?.avatar_url} size={26} />
           </button>
         }
       >
         <div className="px-2.5 py-2">
-          <p className="text-[13px] font-semibold">{me?.name ?? 'Maya Chen'}</p>
-          <p className="text-2xs text-faint">{me?.email ?? 'maya@ynk.local'}</p>
+          <p className="text-[13px] font-semibold">{me?.name ?? 'Account'}</p>
+          <p className="text-2xs text-faint">{me?.email}</p>
         </div>
         <div className="divider my-1" />
         <MenuItem icon={Sparkles} onClick={() => navigate('/ai')}>YNK Brain</MenuItem>
@@ -154,15 +155,18 @@ export function Topbar() {
             <span className="text-sm font-semibold">Inbox</span>
             {unread > 0 && <span className="rounded-full bg-danger/15 px-1.5 text-2xs font-semibold text-danger">{unread} new</span>}
           </div>
-          <button
-            className="text-2xs text-muted hover:text-ink"
-            onClick={async () => {
-              await api.notifications.readAll();
-              setNotifOpen(false);
-            }}
-          >
-            Mark all read
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              className="text-2xs text-muted hover:text-ink"
+              onClick={async () => {
+                await api.notifications.readAll();
+                setNotifOpen(false);
+              }}
+            >
+              Mark all read
+            </button>
+            <IconButton icon={X} label="Close notifications" className="h-11 w-11" onClick={() => setNotifOpen(false)} />
+          </div>
         </div>
         <div className="h-[calc(100%-3rem)] overflow-y-auto scroll-thin">
           {notifications.length === 0 && (

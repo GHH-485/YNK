@@ -9,7 +9,7 @@ import {
   ArrowRight, CalendarClock, FileText, GripVertical, MessageSquare, Plus, Sparkles,
   Sun, Timer, TrendingUp, Zap,
 } from 'lucide-react';
-import { useTask, useTasks, useTree, useMembers } from '../lib/queries';
+import { useMe, useTask, useTasks, useTree } from '../lib/queries';
 import { useApp } from '../store/app';
 import { api } from '../lib/api';
 import { Avatar, Badge, Button, EmptyState, Progress, Stat, StatusDot, Tabs } from '../components/ui';
@@ -41,14 +41,15 @@ function SortableLineUpItem({ task }: { task: Task }) {
 export function HomePage() {
   const navigate = useNavigate();
   const { data: tree } = useTree();
-  const { data: members = [] } = useMembers();
+  const firstList = tree?.spaces.flatMap((space) => space.lists)[0];
+  const firstSpace = tree?.spaces[0];
+  const { data: me } = useMe();
   const { data: tasks = [] } = useTasks({ everything: true, includeSubtasks: false, showClosed: false });
   const openTask = useApp((s) => s.openTask);
   const [tab, setTab] = useState('today');
   const [lineup, setLineup] = useState<number[] | null>(null);
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }));
 
-  const me = members[0];
   const mine = useMemo(
     () => tasks.filter((t) => t.assignees.some((a) => a.user_id === me?.id)),
     [tasks, me?.id],
@@ -92,7 +93,11 @@ export function HomePage() {
           </div>
           <div className="flex items-center gap-2">
             <Button variant="outline" onClick={() => navigate('/dashboard')}><TrendingUp size={13} /> Dashboard</Button>
-            <Button variant="primary" onClick={() => navigate(`/list/${tree?.spaces[0]?.lists[0]?.id ?? ''}?new=1`)}><Plus size={13} /> New task</Button>
+            <Button variant="primary" disabled={!tree} onClick={() => navigate(firstList
+              ? `/list/${firstList.id}?new=1`
+              : firstSpace ? `/space/${firstSpace.id}?new=list` : '/settings?tab=spaces')}>
+              <Plus size={13} /> New task
+            </Button>
           </div>
         </div>
 

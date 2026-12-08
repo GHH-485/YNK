@@ -1,6 +1,6 @@
 import { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { one, q } from '../db';
+import { one, q, tx } from '../db';
 import { badRequest, notFound, parse, uuidParam } from '../lib/http';
 import { requireDocAccess, requireScopeAccess, requireTaskAccess, requireWorkspaceAccess, visibleSpaceIds } from '../lib/permissions';
 import { env } from '../env';
@@ -64,23 +64,28 @@ export default async function aiRoutes(app: FastifyInstance) {
       const owned = await one<any>('SELECT id FROM ai_threads WHERE id=$1 AND user_id=$2 AND workspace_id=$3', [threadId, req.user.sub, body.workspaceId]);
       if (!owned) throw notFound('Thread not found');
       history = (await q<any>(
-        `SELECT role, content FROM ai_messages WHERE thread_id=$1 AND role IN ('user','assistant') ORDER BY created_at DESC LIMIT 6`, [threadId],
+        `SELECT role, content FROM ai_messages WHERE thread_id=$1 AND role IN ('user','assistant')
+         ORDER BY created_at DESC, (role='assistant') DESC LIMIT 6`, [threadId],
       )).reverse();
     }
-    if (!threadId) {
-      const thread = await one<any>(
-        `INSERT INTO ai_threads (workspace_id, user_id, title) VALUES ($1,$2,$3) RETURNING id`,
-        [body.workspaceId, req.user.sub, body.question.slice(0, 80)],
-      );
-      threadId = thread!.id;
-    }
-    await q(`INSERT INTO ai_messages (thread_id, role, content) VALUES ($1,'user',$2)`, [threadId, body.question]);
     const result = await answerWithRag(body.workspaceId, body.question, history, req.user.sub);
-    await q(
-      `INSERT INTO ai_messages (thread_id, role, content, citations) VALUES ($1,'assistant',$2,$3)`,
-      [threadId, result.answer, JSON.stringify(result.sources)],
-    );
-    return { threadId, ...result };
+    const savedThreadId = await tx(async (client) => {
+      let id = threadId;
+      if (!id) {
+        const { rows } = await client.query<{ id: string }>(
+          `INSERT INTO ai_threads (workspace_id, user_id, title) VALUES ($1,$2,$3) RETURNING id`,
+          [body.workspaceId, req.user.sub, body.question.slice(0, 80)],
+        );
+        id = rows[0].id;
+      }
+      await client.query(
+        `INSERT INTO ai_messages (thread_id, role, content, citations)
+         VALUES ($1,'user',$2,'[]'::jsonb), ($1,'assistant',$3,$4::jsonb)`,
+        [id, body.question, result.answer, JSON.stringify(result.sources)],
+      );
+      return id;
+    });
+    return { threadId: savedThreadId, ...result };
   });
 
   app.get('/ai/threads', { preHandler: [app.authenticate] }, async (req) => {
@@ -99,7 +104,7 @@ export default async function aiRoutes(app: FastifyInstance) {
     if (!thread) throw notFound();
     return {
       thread,
-      messages: await q('SELECT * FROM ai_messages WHERE thread_id=$1 ORDER BY created_at', [id]),
+      messages: await q("SELECT * FROM ai_messages WHERE thread_id=$1 ORDER BY created_at, (role='assistant')", [id]),
     };
   });
 

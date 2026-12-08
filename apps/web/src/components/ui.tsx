@@ -169,11 +169,23 @@ export function Modal({
 export function Drawer({
   open, onClose, children, side = 'right', width = 'w-[420px]',
 }: { open: boolean; onClose: () => void; children: React.ReactNode; side?: 'right' | 'left'; width?: string }) {
+  useEffect(() => {
+    if (!open) return;
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      onClose();
+    };
+    window.addEventListener('keydown', handleEscape, true);
+    return () => window.removeEventListener('keydown', handleEscape, true);
+  }, [open, onClose]);
+
   if (!open) return null;
   return createPortal(
     <div className="fixed inset-0 z-40 flex bg-black/40" onMouseDown={onClose}>
       <div
-        className={cn('absolute top-0 h-full animate-fade-in border-line bg-surface shadow-pop', width, side === 'right' ? 'right-0 border-l' : 'left-0 border-r')}
+        className={cn('absolute top-0 h-full max-w-full animate-fade-in border-line bg-surface shadow-pop', width, side === 'right' ? 'right-0 border-l' : 'left-0 border-r')}
         onMouseDown={(e) => e.stopPropagation()}
       >
         {children}
@@ -234,9 +246,9 @@ export function MenuLabel({ children }: { children: React.ReactNode }) {
 }
 
 export function Popover({
-  trigger, children, className, align = 'left',
-}: { trigger: React.ReactNode; children: React.ReactNode; className?: string; align?: 'left' | 'right' }) {
-  const [open, setOpen] = useState(false);
+  trigger, children, className, align = 'left', defaultOpen = false,
+}: { trigger: React.ReactNode; children: React.ReactNode; className?: string; align?: 'left' | 'right'; defaultOpen?: boolean }) {
+  const [open, setOpen] = useState(defaultOpen);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) return;

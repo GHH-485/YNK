@@ -4,7 +4,7 @@ import {
 } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
-import { useMembers, useTasks } from '../lib/queries';
+import { useInvalidate, useMe, useMembers, useTasks } from '../lib/queries';
 import { Avatar, Button, EmptyState, Modal, Progress, Select, Spinner, Tabs } from '../components/ui';
 import { cn, download, fmtDate, fmtDuration, startOfDay } from '../lib/utils';
 import { useApp } from '../store/app';
@@ -19,9 +19,10 @@ function weekStart(offset = 0) {
 }
 
 export function TimePage() {
-  const { data: entries = [], isLoading, refetch } = useQuery({ queryKey: ['time-entries'], queryFn: () => api.time.entries() });
   const { data: tasks = [] } = useTasks({ everything: true, showClosed: false, limit: 1000 });
   const { data: members = [] } = useMembers();
+  const { data: me } = useMe();
+  const invalidate = useInvalidate();
   const openTask = useApp((s) => s.openTask);
   const [weekOffset, setWeekOffset] = useState(0);
   const [tab, setTab] = useState('timesheet');
@@ -31,6 +32,9 @@ export function TimePage() {
   const [logTask, setLogTask] = useState('');
   const [logMinutes, setLogMinutes] = useState('30');
   const [logNotes, setLogNotes] = useState('');
+  const [timerTask, setTimerTask] = useState('');
+  const [timeError, setTimeError] = useState('');
+  const [savingTime, setSavingTime] = useState(false);
 
   useEffect(() => {
     api.time.active().then(setTimer).catch(() => undefined);
@@ -43,6 +47,10 @@ export function TimePage() {
 
   const start = weekStart(weekOffset);
   const end = new Date(start.getTime() + 7 * 864e5);
+  const { data: entries = [], isLoading } = useQuery({
+    queryKey: ['time-entries', start.toISOString()],
+    queryFn: () => api.time.entries({ from: start.toISOString(), to: end.toISOString() }),
+  });
   const weekEntries = entries.filter((entry) => {
     const at = new Date(entry.started_at);
     return at >= start && at < end;
@@ -84,13 +92,24 @@ export function TimePage() {
   const focusTask = tasks.find((t) => t.id === timer?.taskId);
 
   const toggleTimer = async () => {
-    if (timer) {
-      await api.time.stop();
-      setTimer(null);
-      refetch();
-    } else if (focusTask) {
-      await api.time.start(focusTask.id);
-      setTimer({ taskId: focusTask.id, startedAt: Date.now() });
+    if (savingTime) return;
+    setSavingTime(true);
+    setTimeError('');
+    try {
+      if (timer) {
+        await api.time.stop();
+        setTimer(null);
+        invalidate('tasks', 'task', 'time-entries');
+      } else if (timerTask) {
+        await api.time.start(Number(timerTask));
+        const startedAt = Date.now();
+        setNow(startedAt);
+        setTimer({ taskId: Number(timerTask), startedAt });
+      }
+    } catch (error) {
+      setTimeError(error instanceof Error ? error.message : 'Could not update timer.');
+    } finally {
+      setSavingTime(false);
     }
   };
 
@@ -126,7 +145,7 @@ export function TimePage() {
                   timer ? 'bg-danger' : 'bg-brand',
                 )}
                 title={timer ? 'Stop timer' : 'Start timer'}
-                disabled={!timer && !tasks[0]}
+                disabled={savingTime || (!timer && !timerTask)}
               >
                 {timer ? <Square size={16} /> : <Play size={18} className="ml-0.5" />}
               </button>
@@ -145,13 +164,10 @@ export function TimePage() {
             {!timer && (
               <Select
                 className="mt-2"
-                value={String(tasks[0]?.id ?? '')}
-                onChange={(value) => {
-                  const task = tasks.find((t) => String(t.id) === value);
-                  if (task) { api.time.start(task.id); setTimer({ taskId: task.id, startedAt: Date.now() }); }
-                }}
-                placeholder="Pick a task to start"
-                options={tasks.slice(0, 30).map((task) => ({ value: String(task.id), label: task.title }))}
+                value={timerTask}
+                onChange={setTimerTask}
+                placeholder="Pick a task"
+                options={tasks.map((task) => ({ value: String(task.id), label: task.title }))}
               />
             )}
             <div className="mt-3 grid grid-cols-2 gap-2 border-t border-line pt-2.5 text-2xs">
@@ -186,6 +202,7 @@ export function TimePage() {
             </div>
           </div>
         </div>
+        {!logOpen && timeError && <p role="alert" className="mt-2 text-xs text-danger">{timeError}</p>}
 
         <Tabs
           className="mt-4"
@@ -246,6 +263,15 @@ export function TimePage() {
                   <span className="text-2xs text-faint">{entry.user_name ?? 'Me'}</span>
                   {entry.billable && <span className="rounded bg-success/10 px-1 text-2xs text-success">billable</span>}
                   <span className="w-14 text-right text-xs tabular-nums">{fmtDuration(Number(entry.duration_seconds))}</span>
+                  {entry.user_id === me?.id && entry.ended_at && <Button size="sm" variant="ghost" onClick={async () => {
+                    if (!window.confirm('Delete this time entry?')) return;
+                    try {
+                      await api.time.removeEntry(entry.id);
+                      invalidate('tasks', 'task', 'time-entries');
+                    } catch (error) {
+                      setTimeError(error instanceof Error ? error.message : 'Could not delete entry.');
+                    }
+                  }}>Delete entry</Button>}
                 </div>
               ))}
               {!weekEntries.length && <EmptyState icon={Timer} title="No entries this week" description="Start a timer or log time manually." className="py-10" />}
@@ -299,17 +325,27 @@ export function TimePage() {
           <input value={logMinutes} onChange={(e) => setLogMinutes(e.target.value)} type="number" min={1} className="input" />
           <label className="block text-2xs font-medium text-muted">Notes</label>
           <input value={logNotes} onChange={(e) => setLogNotes(e.target.value)} placeholder="What did you work on?" className="input" />
+          {timeError && <p role="alert" className="text-xs text-danger">{timeError}</p>}
         </div>
         <div className="flex justify-end gap-1.5 border-t border-line px-4 py-2.5">
           <Button variant="ghost" onClick={() => setLogOpen(false)}>Cancel</Button>
           <Button
             variant="primary"
-            disabled={!logTask || !Number(logMinutes)}
+            disabled={!logTask || !Number.isInteger(Number(logMinutes)) || Number(logMinutes) < 1 || Number(logMinutes) > 43_200}
+            loading={savingTime}
             onClick={async () => {
-              await api.time.log({ taskId: Number(logTask), minutes: Number(logMinutes), notes: logNotes });
-              setLogOpen(false);
-              setLogNotes('');
-              refetch();
+              setSavingTime(true);
+              setTimeError('');
+              try {
+                await api.time.log({ taskId: Number(logTask), minutes: Number(logMinutes), notes: logNotes });
+                setLogOpen(false);
+                setLogNotes('');
+                invalidate('tasks', 'task', 'time-entries');
+              } catch (error) {
+                setTimeError(error instanceof Error ? error.message : 'Could not save entry.');
+              } finally {
+                setSavingTime(false);
+              }
             }}
           >
             Save entry

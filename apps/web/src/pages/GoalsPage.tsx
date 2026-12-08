@@ -5,13 +5,16 @@ import {
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { useMembers, useTasks } from '../lib/queries';
-import { Avatar, Badge, Button, EmptyState, Progress, Spinner, Tabs } from '../components/ui';
+import { Avatar, Badge, Button, EmptyState, Modal, Progress, Spinner, Tabs } from '../components/ui';
 import { cn, fmtDate, relTime } from '../lib/utils';
 import { useApp } from '../store/app';
 
 export function GoalsPage() {
   const { data: goals = [], isLoading, refetch } = useQuery({ queryKey: ['goals'], queryFn: () => api.goals() });
   const [savingTarget, setSavingTarget] = useState<string | null>(null);
+  const [newGoal, setNewGoal] = useState(false);
+  const [savingGoal, setSavingGoal] = useState(false);
+  const [goalError, setGoalError] = useState('');
   const { data: members = [] } = useMembers();
   const { data: tasks = [] } = useTasks({ everything: true, showClosed: true, limit: 2000 });
   const openTask = useApp((s) => s.openTask);
@@ -54,9 +57,45 @@ export function GoalsPage() {
           <div className="ml-auto flex items-center gap-1.5">
             <Badge color="#6366f1">{average}% average progress</Badge>
             {atRisk > 0 && <Badge color="#f59e0b">{atRisk} at risk</Badge>}
-            <Button variant="primary" size="sm"><Plus size={12} /> New goal</Button>
+            <Button variant="primary" size="sm" onClick={() => { setGoalError(''); setNewGoal(true); }}><Plus size={12} /> New goal</Button>
           </div>
         </div>
+
+        {!newGoal && goalError && <p role="alert" className="mt-2 text-xs text-danger">{goalError}</p>}
+        <Modal open={newGoal} onClose={() => { if (!savingGoal) setNewGoal(false); }} width="max-w-sm">
+          <form className="space-y-3 p-4" onSubmit={async (event) => {
+            event.preventDefault();
+            if (savingGoal) return;
+            const data = new FormData(event.currentTarget);
+            const name = String(data.get('name') ?? '').trim();
+            if (!name) { setGoalError('Enter a goal name.'); return; }
+            setSavingGoal(true);
+            setGoalError('');
+            try {
+              const created = await api.createGoal({
+                name, description: String(data.get('description') ?? '').trim() || undefined,
+                dueDate: String(data.get('dueDate') ?? '') || undefined,
+              });
+              await refetch();
+              setTab('all');
+              setExpanded(created.id);
+              setNewGoal(false);
+            } catch (error) {
+              setGoalError(error instanceof Error ? error.message : 'Could not create goal.');
+            } finally {
+              setSavingGoal(false);
+            }
+          }}>
+            <label className="block text-sm font-semibold">Goal name<input className="input mt-1" name="name" autoFocus required /></label>
+            <label className="block text-xs">Description<textarea className="textarea mt-1" name="description" rows={3} /></label>
+            <label className="block text-xs">Due date<input className="input mt-1" type="date" name="dueDate" /></label>
+            {goalError && <p role="alert" className="text-xs text-danger">{goalError}</p>}
+            <div className="flex justify-end gap-2">
+              <Button type="button" disabled={savingGoal} onClick={() => setNewGoal(false)}>Cancel</Button>
+              <Button type="submit" variant="primary" loading={savingGoal}>Create goal</Button>
+            </div>
+          </form>
+        </Modal>
 
         <div className="mt-4 grid gap-2.5 sm:grid-cols-3">
           <div className="rounded-xl border border-line bg-surface p-3.5">
@@ -158,6 +197,17 @@ export function GoalsPage() {
                       );
                     })}
                   </div>
+                  <Button variant="danger" size="sm" className="mt-2" onClick={async () => {
+                    if (!window.confirm(`Delete “${goal.name}”?`)) return;
+                    try {
+                      await api.removeGoal(goal.id);
+                      await refetch();
+                      setExpanded(null);
+                      setGoalError('');
+                    } catch (error) {
+                      setGoalError(error instanceof Error ? error.message : 'Could not delete goal.');
+                    }
+                  }}>Delete goal</Button>
 
                   <div className="mt-3">
                     <p className="mb-1 text-2xs font-semibold uppercase tracking-wider text-faint">Supporting work</p>

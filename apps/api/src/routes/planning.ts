@@ -140,9 +140,18 @@ export default async function planningRoutes(app: FastifyInstance) {
     );
   });
 
+  app.delete('/goals/:id', { preHandler: [app.authenticate] }, async (req) => {
+    const id = uuidParam((req.params as any).id);
+    const goal = await one<{ workspace_id: string }>('SELECT workspace_id FROM goals WHERE id=$1 AND deleted_at IS NULL', [id]);
+    if (!goal) throw notFound('Goal not found');
+    await requireWorkspaceAccess(req.user.sub, goal.workspace_id, 'edit');
+    await q('UPDATE goals SET deleted_at=now() WHERE id=$1 AND deleted_at IS NULL', [id]);
+    return { ok: true };
+  });
+
   app.post('/goals/:id/targets', { preHandler: [app.authenticate] }, async (req) => {
     const goalId = uuidParam((req.params as any).id);
-    const goal = await one<any>('SELECT * FROM goals WHERE id=$1', [goalId]);
+    const goal = await one<any>('SELECT * FROM goals WHERE id=$1 AND deleted_at IS NULL', [goalId]);
     if (!goal) throw notFound();
     await requireWorkspaceAccess(req.user.sub, goal.workspace_id, 'edit');
     const body = parse(
@@ -169,7 +178,7 @@ export default async function planningRoutes(app: FastifyInstance) {
   app.patch('/goals/:id/targets/:targetId', { preHandler: [app.authenticate] }, async (req) => {
     const goalId = uuidParam((req.params as any).id);
     const targetId = uuidParam((req.params as any).targetId);
-    const goal = await one<any>('SELECT * FROM goals WHERE id=$1', [goalId]);
+    const goal = await one<any>('SELECT * FROM goals WHERE id=$1 AND deleted_at IS NULL', [goalId]);
     if (!goal) throw notFound('Goal not found');
     await requireWorkspaceAccess(req.user.sub, goal.workspace_id, 'edit');
     const body = parse(
@@ -201,7 +210,7 @@ export default async function planningRoutes(app: FastifyInstance) {
 
   app.get('/goals/:id/progress', { preHandler: [app.authenticate] }, async (req) => {
     const goalId = uuidParam((req.params as any).id);
-    const goal = await one<any>('SELECT * FROM goals WHERE id=$1', [goalId]);
+    const goal = await one<any>('SELECT * FROM goals WHERE id=$1 AND deleted_at IS NULL', [goalId]);
     if (!goal) throw notFound();
     await requireWorkspaceAccess(req.user.sub, goal.workspace_id, 'view');
     const targets = await q<any>('SELECT * FROM goal_targets WHERE goal_id=$1', [goalId]);
@@ -274,6 +283,26 @@ export default async function planningRoutes(app: FastifyInstance) {
     );
     await q('UPDATE tasks SET time_spent=time_spent+$1 WHERE id=$2', [body.minutes * 60, body.taskId]);
     return entry;
+  });
+
+  app.delete('/time/entries/:id', { preHandler: [app.authenticate] }, async (req) => {
+    const id = uuidParam((req.params as any).id);
+    const entry = await one<{ workspace_id: string }>(
+      'SELECT workspace_id FROM time_entries WHERE id=$1 AND user_id=$2 AND ended_at IS NOT NULL',
+      [id, req.user.sub],
+    );
+    if (!entry) throw notFound('Completed time entry not found');
+    await requireWorkspaceAccess(req.user.sub, entry.workspace_id, 'view');
+    await q(
+      `WITH removed AS (
+         DELETE FROM time_entries WHERE id=$1 AND user_id=$2 AND ended_at IS NOT NULL
+         RETURNING task_id, duration_seconds
+       )
+       UPDATE tasks SET time_spent=greatest(0, time_spent-removed.duration_seconds)
+       FROM removed WHERE tasks.id=removed.task_id`,
+      [id, req.user.sub],
+    );
+    return { ok: true };
   });
 
   app.get('/timesheets', { preHandler: [app.authenticate] }, async (req) => {

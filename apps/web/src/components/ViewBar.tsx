@@ -29,10 +29,18 @@ export interface Filters {
   tag: string;
 }
 
+export const TASK_SORTS = {
+  manual: 'Manual order',
+  due: 'Due date',
+  priority: 'Priority',
+  updated: 'Recently updated',
+};
+export type TaskSort = keyof typeof TASK_SORTS;
+
 export function ViewBar({
   view, setView, savedViews, groupBy, setGroupBy, search, setSearch,
   showClosed, setShowClosed, filters, setFilters, statuses, members, onCreate,
-  selectedCount, onClearSelection, onBulkStatus, onBulkDelete, taskCount, onSaveView,
+  selectedCount, onClearSelection, onBulkStatus, onBulkDelete, taskCount, onSaveView, quickAddOpen, sort, setSort,
 }: {
   view: ViewType;
   setView: (v: ViewType) => void;
@@ -54,6 +62,9 @@ export function ViewBar({
   onBulkDelete: () => void;
   taskCount: number;
   onSaveView?: () => void;
+  quickAddOpen: boolean;
+  sort: TaskSort;
+  setSort: (value: TaskSort) => void;
 }) {
   const [quickTitle, setQuickTitle] = useState('');
   const activeFilters = Object.values(filters).filter(Boolean).length + (showClosed ? 1 : 0);
@@ -171,10 +182,9 @@ export function ViewBar({
             trigger={<Button size="sm" variant="ghost" className="text-xs"><ArrowUpDown size={12} /> Sort</Button>}
           >
             <MenuLabel>Sort by</MenuLabel>
-            <MenuItem active>Manual order</MenuItem>
-            <MenuItem>Due date</MenuItem>
-            <MenuItem>Priority</MenuItem>
-            <MenuItem>Recently updated</MenuItem>
+            {(Object.keys(TASK_SORTS) as TaskSort[]).map((key) => (
+              <MenuItem key={key} active={sort === key} onClick={() => setSort(key)}>{TASK_SORTS[key]}</MenuItem>
+            ))}
           </Menu>
 
           <div className="relative ml-auto hidden w-40 md:block lg:w-56">
@@ -191,6 +201,7 @@ export function ViewBar({
 
           <Popover
             align="right"
+            defaultOpen={quickAddOpen}
             className="w-[260px]"
             trigger={<Button size="sm" variant="primary"><Plus size={13} /> New task</Button>}
           >

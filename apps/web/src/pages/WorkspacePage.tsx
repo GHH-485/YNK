@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useParams, useSearchParams } from 'react-router-dom';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
 import { ChevronRight, Lock, MoreHorizontal, Plus, Share2, Sparkles, Users } from 'lucide-react';
-import { useCreateTask, useMembers, useTasks, useTree } from '../lib/queries';
+import { keys, useCreateTask, useMembers, useTasks, useTree } from '../lib/queries';
 import { useUpdateTask } from '../lib/queries';
 import { useApp } from '../store/app';
-import { ViewBar, type Filters } from '../components/ViewBar';
+import { ViewBar, type Filters, type TaskSort } from '../components/ViewBar';
 import { ViewRenderer } from '../views';
-import { AvatarStack, Button, Menu, MenuItem, Spinner } from '../components/ui';
-import { cn, fmtDate } from '../lib/utils';
+import { AvatarStack, Button, Menu, MenuItem, Modal, Spinner } from '../components/ui';
+import { cn, fmtDate, PRIORITY_META } from '../lib/utils';
 import type { Status, ViewType } from '../lib/types';
 import { api, currentWorkspaceId } from '../lib/api';
 
@@ -19,10 +20,13 @@ const FALLBACK_STATUSES: Status[] = [
   { id: 'st5', name: 'Complete', color: '#22c55e', bucket: 'done', position: 4 },
   { id: 'st6', name: 'Closed', color: '#475569', bucket: 'closed', position: 5 },
 ];
+const priorityOrder = Object.keys(PRIORITY_META);
 
 export function WorkspacePage({ scope }: { scope: 'list' | 'space' | 'folder' | 'everything' }) {
   const params = useParams();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const scopeId = scope === 'everything' ? 'everything' : params.id ?? '';
   const { data: tree, isLoading } = useTree();
   const { data: members = [] } = useMembers();
@@ -33,14 +37,20 @@ export function WorkspacePage({ scope }: { scope: 'list' | 'space' | 'folder' | 
   const clearSelected = useApp((s) => s.clearSelected);
   const [view, setView] = useState<ViewType>('list');
   const [groupBy, setGroupBy] = useState('status');
+  const [sort, setSort] = useState<TaskSort>('manual');
   const [search, setSearch] = useState('');
   const [showClosed, setShowClosed] = useState(false);
   const [filters, setFilters] = useState<Filters>({ status: '', assignee: '', priority: '', tag: '' });
   const [savedViews, setSavedViews] = useState<Array<{ id: string; name: string; view_type: ViewType }>>([]);
+  const [listName, setListName] = useState('');
+  const [creatingList, setCreatingList] = useState(false);
+  const [createError, setCreateError] = useState('');
 
   const list = tree?.spaces.flatMap((s) => s.lists).find((l) => l.id === scopeId);
   const space = tree?.spaces.find((s) => s.id === scopeId) ?? (list ? tree?.spaces.find((s) => s.id === list.space_id) : undefined);
   const folder = tree?.spaces.flatMap((s) => s.folders).find((f) => f.id === scopeId);
+  const newListOpen = scope === 'space' && !!space && searchParams.get('new') === 'list';
+  const listSpace = space ?? tree?.spaces[0];
   const statuses = (list?.statuses?.length ? list.statuses : space?.lists[0]?.statuses) ?? FALLBACK_STATUSES;
 
   const query = useMemo(
@@ -97,14 +107,18 @@ export function WorkspacePage({ scope }: { scope: 'list' | 'space' | 'folder' | 
   }, [searchParams, openTask]);
 
   const filtered = useMemo(() => {
-    return tasks.filter((task) => {
+    const result = tasks.filter((task) => {
       if (filters.status && task.status_id !== filters.status) return false;
       if (filters.priority && task.priority !== filters.priority) return false;
       if (filters.assignee && !task.assignees?.some((a) => a.user_id === filters.assignee)) return false;
       if (filters.tag && !task.tags?.some((t) => t.id === filters.tag)) return false;
       return true;
     });
-  }, [tasks, filters]);
+    if (sort === 'due') result.sort((a, b) => (a.due_date ?? '\uffff').localeCompare(b.due_date ?? '\uffff'));
+    if (sort === 'priority') result.sort((a, b) => priorityOrder.indexOf(a.priority) - priorityOrder.indexOf(b.priority));
+    if (sort === 'updated') result.sort((a, b) => (b.updated_at ?? '').localeCompare(a.updated_at ?? ''));
+    return result;
+  }, [tasks, filters, sort]);
 
   const changeView = (next: ViewType) => {
     setView(next);
@@ -112,14 +126,32 @@ export function WorkspacePage({ scope }: { scope: 'list' | 'space' | 'folder' | 
   };
 
   const handleCreate = async (title: string, statusId?: string) => {
-    const targetList = scope === 'list' ? list : tree?.spaces[0]?.lists[0];
-    if (!targetList) return;
-    const created = await createTask.mutateAsync({
-      listId: targetList.id,
-      title,
-      fields: { status_id: statusId ?? statuses[1]?.id, priority: 'normal' },
-    });
-    openTask(created.id);
+    const targetList = scope === 'list' ? list
+      : scope === 'folder' ? tree?.spaces.flatMap((item) => item.lists).find((item) => item.folder_id === scopeId)
+      : scope === 'space' ? space?.lists[0] : tree?.spaces.flatMap((item) => item.lists)[0];
+    if (!targetList) {
+      navigate(listSpace ? `/space/${listSpace.id}?new=list` : '/settings?tab=spaces');
+      return;
+    }
+    setCreateError('');
+    try {
+      const created = await createTask.mutateAsync({
+        listId: targetList.id,
+        title,
+        statusId: targetList.statuses.some((status) => status.id === statusId) ? statusId : undefined,
+        fields: { priority: 'normal' },
+      });
+      openTask(created.id);
+    } catch (error) {
+      setCreateError(error instanceof Error ? error.message : 'Could not create task.');
+    }
+  };
+
+  const closeNewList = () => {
+    if (creatingList) return;
+    setListName('');
+    setCreateError('');
+    setSearchParams((current) => { current.delete('new'); return current; }, { replace: true });
   };
 
   const breadcrumb = [space?.name, folder?.name].filter(Boolean).join(' / ');
@@ -152,7 +184,7 @@ export function WorkspacePage({ scope }: { scope: 'list' | 'space' | 'folder' | 
                 width={190}
                 trigger={<button className="icon-btn h-6 w-6"><ChevronRight size={13} className="rotate-90" /></button>}
               >
-                <MenuItem icon={Plus}>New list</MenuItem>
+                {listSpace && <MenuItem icon={Plus} onClick={() => navigate(`/space/${listSpace.id}?new=list`)}>New list</MenuItem>}
                 <MenuItem icon={Users}>Manage members</MenuItem>
                 <MenuItem icon={Share2}>Share</MenuItem>
                 <MenuItem icon={Sparkles}>Automations</MenuItem>
@@ -177,6 +209,10 @@ export function WorkspacePage({ scope }: { scope: 'list' | 'space' | 'folder' | 
       </div>
 
       <ViewBar
+        key={`${scopeId}:${searchParams.get('new') ?? ''}`}
+        quickAddOpen={searchParams.get('new') === '1'}
+        sort={sort}
+        setSort={setSort}
         view={view}
         setView={changeView}
         savedViews={savedViews}
@@ -205,6 +241,34 @@ export function WorkspacePage({ scope }: { scope: 'list' | 'space' | 'folder' | 
         taskCount={filtered.length}
         onSaveView={saveCurrentView}
       />
+
+      {!newListOpen && createError && <p role="alert" className="px-4 py-2 text-xs text-danger">{createError}</p>}
+      <Modal open={newListOpen} onClose={closeNewList} width="max-w-sm">
+        <form className="space-y-3 p-4" onSubmit={async (event) => {
+          event.preventDefault();
+          if (!space || !listName.trim() || creatingList) return;
+          setCreatingList(true);
+          setCreateError('');
+          try {
+            const created = await api.createList({ spaceId: space.id, name: listName.trim() });
+            await queryClient.invalidateQueries({ queryKey: keys.tree });
+            setListName('');
+            navigate(`/list/${created.id}?new=1`, { replace: true });
+          } catch (error) {
+            setCreateError(error instanceof Error ? error.message : 'Could not create list.');
+          } finally {
+            setCreatingList(false);
+          }
+        }}>
+          <label className="block text-sm font-semibold" htmlFor="new-list-name">New list</label>
+          <input id="new-list-name" className="input" value={listName} onChange={(event) => setListName(event.target.value)} autoFocus required />
+          {createError && <p role="alert" className="text-xs text-danger">{createError}</p>}
+          <div className="flex justify-end gap-2">
+            <Button type="button" onClick={closeNewList} disabled={creatingList}>Cancel</Button>
+            <Button type="submit" variant="primary" loading={creatingList} disabled={!listName.trim() || creatingList}>Create list</Button>
+          </div>
+        </form>
+      </Modal>
 
       <div className={cn('min-h-0 flex-1', view === 'board' || view === 'table' || view === 'calendar' || view === 'gantt' ? 'overflow-hidden' : 'overflow-auto scroll-thin')}>
         {isLoading || tasksLoading ? (

@@ -11,6 +11,7 @@ export interface User {
   color?: string;
   capacity_hours_day?: number;
   role?: string;
+  status?: 'active' | 'invited' | 'suspended';
 }
 
 export interface Status {
@@ -353,6 +354,7 @@ export interface TimeEntry {
   duration_seconds: number;
   billable: boolean;
   started_at: string;
+  ended_at?: string | null;
   notes?: string | null;
   source?: string;
 }

@@ -56,7 +56,7 @@ export default async function fieldRoutes(app: FastifyInstance) {
     const rows = await q<any>(
       `SELECT * FROM custom_field_defs
        WHERE workspace_id=$1 AND deleted_at IS NULL
-         AND ($2::text IS NULL OR scope_type=$2)
+         AND ($2::text IS NULL OR scope_type::text=$2)
          AND ($3::uuid IS NULL OR scope_id=$3 OR scope_type='workspace')
        ORDER BY position, name`,
       [workspaceId, scopeType ?? null, scopeId ?? null],

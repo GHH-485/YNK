@@ -40,7 +40,7 @@ export interface YnkApi {
   init: () => Promise<{ demo: boolean; user?: any; workspace?: any }>;
   login: (email: string, password: string, totp?: string) => Promise<any>;
   logout: () => Promise<void>;
-  me: () => Promise<typeof DEMO_ME>;
+  me: () => Promise<User & { timezone?: string | null }>;
   workspace: () => Promise<typeof DEMO_WORKSPACE>;
   tree: () => Promise<TreeResponse>;
   users: () => Promise<User[]>;
@@ -97,6 +97,7 @@ export interface YnkApi {
   };
   createChannel: (input: { name: string; kind?: string; isPrivate?: boolean; topic?: string }) => Promise<Channel>;
   createSpace: (input: { name: string; key: string; color?: string; privacy?: string }) => Promise<Space>;
+  createList: (input: { spaceId: string; name: string }) => Promise<Pick<List, 'id'>>;
   sessions: {
     list: () => Promise<any[]>;
     revoke: (id: string) => Promise<void>;
@@ -115,6 +116,8 @@ export interface YnkApi {
     toTask: (messageId: string, listId: string) => Promise<Task | null>;
   };
   goals: () => Promise<Goal[]>;
+  createGoal: (input: { name: string; description?: string; dueDate?: string }) => Promise<Pick<Goal, 'id'>>;
+  removeGoal: (id: string) => Promise<void>;
   goalsCheckin: (goalId: string, targetId: string, currentValue: number, note?: string) => Promise<void>;
   sprints: () => Promise<Sprint[]>;
   workload: () => Promise<WorkloadMember[]>;
@@ -137,6 +140,7 @@ export interface YnkApi {
     entries: (range?: { from?: string; to?: string }) => Promise<TimeEntry[]>;
     taskEntries: (taskId: number) => Promise<TimeEntry[]>;
     log: (input: { taskId: number; minutes: number; notes?: string; billable?: boolean }) => Promise<void>;
+    removeEntry: (id: string) => Promise<void>;
   };
   whiteboards: {
     list: () => Promise<Whiteboard[]>;
@@ -191,7 +195,7 @@ async function request<T>(path: string, options: RequestInit = {}, retry = true)
   const res = await fetch(`/api${path}`, {
     ...options,
     headers: {
-      'content-type': 'application/json',
+      ...(options.body != null ? { 'content-type': 'application/json' } : {}),
       ...(token ? { authorization: `Bearer ${token}` } : {}),
       ...(options.headers ?? {}),
     },
@@ -461,6 +465,10 @@ const realApi: YnkApi = {
     })),
   },
   goals: async () => request<Goal[]>(`/goals?workspaceId=${workspaceId}`),
+  createGoal: async (input) => request<Pick<Goal, 'id'>>('/goals', {
+    method: 'POST', body: JSON.stringify({ workspaceId, ...input }),
+  }),
+  removeGoal: async (id) => { await request(`/goals/${id}`, { method: 'DELETE' }); },
   goalsCheckin: async (goalId, targetId, currentValue, note) => {
     await request(`/goals/${goalId}/targets/${targetId}`, {
       method: 'PATCH', body: JSON.stringify({ currentValue, note }),
@@ -487,9 +495,10 @@ const realApi: YnkApi = {
     reindex: async () => request('/ai/reindex', { method: 'POST', body: JSON.stringify({ workspaceId }) }),
   },
   time: {
+    removeEntry: async (id) => { await request(`/time/entries/${id}`, { method: 'DELETE' }); },
     active: async () => {
       const res = await request<any>('/time/active');
-      return res.entry ? { taskId: res.entry.task_id, startedAt: new Date(res.entry.started_at).getTime() } : null;
+      return res.entry ? { taskId: Number(res.entry.task_id), startedAt: new Date(res.entry.started_at).getTime() } : null;
     },
     start: async (taskId) => { await request('/time/start', { method: 'POST', body: JSON.stringify({ taskId }) }); },
     stop: async () => { await request('/time/stop', { method: 'POST' }); },
@@ -685,6 +694,9 @@ const realApi: YnkApi = {
   createSpace: async (input) => request<Space>('/spaces', {
     method: 'POST',
     body: JSON.stringify({ workspaceId, name: input.name, key: input.key, color: input.color, privacy: input.privacy, icon: 'layers' }),
+  }),
+  createList: async (input) => request<Pick<List, 'id'>>('/lists', {
+    method: 'POST', body: JSON.stringify({ workspaceId, ...input }),
   }),
 };
 
@@ -1059,6 +1071,12 @@ const demoApi: YnkApi = {
     },
   },
   goals: async () => clone(demoState.goals),
+  createGoal: async ({ name, description, dueDate }) => {
+    const goal: Goal = { id: uid(), name, description, due_date: dueDate, owner_name: DEMO_ME.name, color: '#6366f1', progress: 0, targets: [] };
+    demoState.goals.unshift(goal);
+    return goal;
+  },
+  removeGoal: async (id) => { demoState.goals = demoState.goals.filter((goal) => goal.id !== id); },
   goalsCheckin: async (goalId, targetId, currentValue) => {
     const goal = demoState.goals.find((g) => g.id === goalId);
     const target = goal?.targets.find((t) => t.id === targetId);
@@ -1110,6 +1128,13 @@ const demoApi: YnkApi = {
     reindex: async () => ({ ok: true, queued: true }),
   },
   time: {
+    removeEntry: async (id) => {
+      const entry = demoState.timeEntries.find((item) => item.id === id && item.user_id === DEMO_ME.id);
+      if (!entry) return;
+      demoState.timeEntries = demoState.timeEntries.filter((item) => item.id !== id);
+      const task = demoState.tasks.find((item) => item.id === entry.task_id);
+      if (task) task.time_tracked = Math.max(0, (task.time_tracked ?? 0) - entry.duration_seconds);
+    },
     active: async () => (demoState.timer ? clone(demoState.timer) : null),
     start: async (taskId) => { demoState.timer = { taskId, startedAt: Date.now() }; },
     stop: async () => {
@@ -1127,7 +1152,8 @@ const demoApi: YnkApi = {
     entries: async () => clone(demoState.timeEntries.map((entry) => {
       const task = demoState.tasks.find((t) => t.id === entry.task_id);
       const user = demoUsers.find((u) => u.id === entry.user_id);
-      return { ...entry, task_title: task?.title ?? null, task_custom_id: task?.custom_id ?? null, user_name: user?.name ?? null };
+      const endedAt = new Date(Date.parse(entry.started_at) + entry.duration_seconds * 1000).toISOString();
+      return { ...entry, ended_at: endedAt, task_title: task?.title ?? null, task_custom_id: task?.custom_id ?? null, user_name: user?.name ?? null };
     })),
     taskEntries: async (taskId) => clone(demoState.timeEntries
       .filter((entry) => entry.task_id === taskId)
@@ -1261,6 +1287,13 @@ const demoApi: YnkApi = {
     };
     demoSpaces.push(space);
     return clone(space);
+  },
+  createList: async ({ spaceId, name }) => {
+    const space = demoSpaces.find((item) => item.id === spaceId);
+    if (!space) throw new Error('Space not found');
+    const list: List = { id: uid(), space_id: spaceId, name, statuses: space.lists[0]?.statuses ?? STATUSES };
+    space.lists.push(list);
+    return list;
   },
   members: async () => clone(demoUsers),
   membersUpdate: async (userId, patch) => {

@@ -7,7 +7,7 @@ import {
   Sparkles, Trash2, User as UserIcon, Users, Zap,
 } from 'lucide-react';
 import { api } from '../lib/api';
-import { useInvalidate, useMembers, useTree, useWorkspace } from '../lib/queries';
+import { useInvalidate, useMe, useMembers, useTree, useWorkspace } from '../lib/queries';
 import { useApp } from '../store/app';
 import {
   Avatar, Badge, Button, EmptyState, Field, IconButton, Menu, MenuItem, Progress, Select, Toggle,
@@ -56,13 +56,15 @@ export function SettingsPage() {
   const active = params.get('tab') ?? 'profile';
   const { data: workspace } = useWorkspace();
   const { data: members = [] } = useMembers();
+  const { data: me } = useMe();
+  const myRole = members.find((member) => member.id === me?.id)?.role;
   const { data: tree } = useTree();
   const { data: aiStatus } = useQuery({ queryKey: ['ai-status'], queryFn: () => api.ai.status() });
   const invalidate = useInvalidate();
   const theme = useApp((s) => s.theme);
   const setTheme = useApp((s) => s.setTheme);
   const [notice, setNotice] = useState<string | null>(null);
-  const [profile, setProfile] = useState({ name: members[0]?.name ?? 'Maya Chen', email: members[0]?.email ?? 'maya@ynk.local', title: members[0]?.title ?? 'Head of Product', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone });
+  const [profile, setProfile] = useState({ name: '', email: '', title: '', timezone: '' });
   const [automations, setAutomations] = useState<Automation[]>([]);
   const [notifications, setNotifications] = useState<Record<string, boolean>>(() => {
     try { return JSON.parse(localStorage.getItem('ynk.notificationPrefs') ?? '') as Record<string, boolean>; }
@@ -81,14 +83,14 @@ export function SettingsPage() {
   };
 
   useEffect(() => {
-    if (!members[0]) return;
-    setProfile((current) => ({
-      ...current,
-      name: current.name || members[0].name,
-      email: current.email || members[0].email,
-      title: members[0].title ?? current.title,
-    }));
-  }, [members[0]?.id]);
+    if (!me) return;
+    setProfile({
+      name: me.name,
+      email: me.email,
+      title: me.title ?? '',
+      timezone: me.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
+    });
+  }, [me]);
 
   useEffect(() => {
     api.automations.list().then(setAutomations).catch(() => setAutomations([]));
@@ -100,6 +102,7 @@ export function SettingsPage() {
   const saveProfile = async () => {
     try {
       await api.updateProfile({ name: profile.name, title: profile.title, timezone: profile.timezone });
+      invalidate('me', 'members');
       flash('Profile saved to the database.');
     } catch (err) {
       flash(err instanceof Error ? err.message : 'Could not save profile');
@@ -158,11 +161,11 @@ export function SettingsPage() {
                   <p className="text-2xs text-faint">{profile.email}</p>
                   <button onClick={() => flash('Avatar uploads use the MinIO bucket /avatars.')} className="mt-1 text-2xs text-brand hover:underline">Change photo</button>
                 </div>
-                <Badge color="#a78bfa" className="ml-auto">owner</Badge>
+                {myRole && <Badge color="#a78bfa" className="ml-auto">{myRole}</Badge>}
               </div>
               <div className="grid gap-3 sm:grid-cols-2">
                 <Field label="Full name"><input className="input" value={profile.name} onChange={(e) => setProfile({ ...profile, name: e.target.value })} /></Field>
-                <Field label="Email"><input className="input" value={profile.email} onChange={(e) => setProfile({ ...profile, email: e.target.value })} /></Field>
+                <Field label="Email"><input className="input" type="email" value={profile.email} readOnly /></Field>
                 <Field label="Job title"><input className="input" value={profile.title} onChange={(e) => setProfile({ ...profile, title: e.target.value })} /></Field>
                 <Field label="Timezone"><input className="input" value={profile.timezone} onChange={(e) => setProfile({ ...profile, timezone: e.target.value })} /></Field>
               </div>
@@ -207,7 +210,8 @@ export function SettingsPage() {
                     </Field>
                     <Button size="sm" variant="primary" disabled={!invite.email} onClick={async () => {
                       try {
-                        const result = await api.membersInvite(invite.email, invite.role);
+                        const result = await api.membersInvite(invite.email.trim(), invite.role);
+                        invalidate('members');
                         flash(result?.tempPassword
                           ? `Invite created. Temporary password: ${result.tempPassword}`
                           : `Invite saved for ${invite.email} as ${invite.role}.`);
@@ -232,7 +236,7 @@ export function SettingsPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {members.map((member, i) => (
+                    {members.map((member) => (
                       <tr key={member.id} className="border-b border-line/50 last:border-0 hover:bg-elevated/30">
                         <td className="px-3 py-2">
                           <div className="flex items-center gap-2">
@@ -244,8 +248,8 @@ export function SettingsPage() {
                           </div>
                         </td>
                         <td className="px-3 py-2">
-                          {i === 0 ? (
-                            <Badge color="#a78bfa">owner</Badge>
+                          {member.role === 'owner' || (myRole !== 'owner' && (myRole !== 'admin' || member.role === 'admin')) ? (
+                            <Badge color="#a78bfa">{parseRole(member)}</Badge>
                           ) : (
                             <Menu
                               width={150}
@@ -256,8 +260,13 @@ export function SettingsPage() {
                                   key={role}
                                   active={parseRole(member) === role}
                                   onClick={async () => {
-                                    await api.membersUpdate(member.id, { role });
-                                    flash(`${member.name} is now ${role}.`);
+                                    try {
+                                      await api.membersUpdate(member.id, { role });
+                                      invalidate('members');
+                                      flash(`${member.name} is now ${role}.`);
+                                    } catch (error) {
+                                      flash(error instanceof Error ? error.message : 'Could not update role');
+                                    }
                                   }}
                                 >
                                   {role}
@@ -267,7 +276,7 @@ export function SettingsPage() {
                           )}
                         </td>
                         <td className="px-3 py-2 text-2xs text-muted">{member.capacity_hours_day ?? 8}h / day</td>
-                        <td className="px-3 py-2"><span className="flex items-center gap-1 text-2xs text-success"><span className="h-1.5 w-1.5 rounded-full bg-success" /> active</span></td>
+                        <td className="px-3 py-2"><span className={cn('text-2xs', member.status === 'active' ? 'text-success' : 'text-muted')}>{member.status ?? 'active'}</span></td>
                         <td className="px-3 py-2 text-right">
                           <IconButton icon={Lock} label="Manage access" className="h-6 w-6" onClick={() => flash('Member permissions are enforced by the API using workspace and list roles.')} />
                         </td>

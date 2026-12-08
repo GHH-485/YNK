@@ -3,6 +3,7 @@ import { api, type TaskQuery } from './api';
 import type { Task } from './types';
 
 export const keys = {
+  me: ['me'] as const,
   tree: ['tree'] as const,
   workspace: ['workspace'] as const,
   members: ['members'] as const,
@@ -39,6 +40,9 @@ export const useWorkspace = () =>
 
 export const useMembers = () =>
   useQuery({ queryKey: keys.members, queryFn: () => api.members(), staleTime: 60_000 });
+
+export const useMe = () =>
+  useQuery({ queryKey: keys.me, queryFn: () => api.me(), staleTime: 60_000 });
 
 export const useTasks = (query: TaskQuery) =>
   useQuery({ queryKey: keys.tasks(query), queryFn: () => api.tasks.list(query) });
