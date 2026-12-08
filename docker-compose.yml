@@ -67,7 +67,12 @@ services:
       retries: 20
     logging: *logging
 
+  # FILE STORAGE IS OPTIONAL FOR NOW. MinIO withdrew its official Docker images (Docker Hub and Quay),
+  # so a fresh install can no longer download them. YNK runs without storage; only file uploads,
+  # clips and attachments are unavailable. Start with `--profile storage` once you have chosen a
+  # storage image you trust (see README).
   ynk-minio:
+    profiles: ["storage"]
     image: minio/minio:latest
     container_name: ynk-minio
     restart: unless-stopped
@@ -90,6 +95,7 @@ services:
 
   # Creates the bucket, enables versioning and a 30-day lifecycle for temp uploads.
   ynk-minio-init:
+    profiles: ["storage"]
     image: minio/mc:latest
     container_name: ynk-minio-init
     depends_on:
@@ -107,6 +113,7 @@ services:
 
   # Local Faster-Whisper transcription (meetings, voice notes, clips).
   ynk-whisper:
+    profiles: ["ai"]
     build:
       context: ./services/whisper
     container_name: ynk-whisper
@@ -131,6 +138,7 @@ services:
   #   docker exec -it ynk-ollama ollama pull llama3.1:8b
   #   docker exec -it ynk-ollama ollama pull nomic-embed-text
   ynk-ollama:
+    profiles: ["ai"]
     image: ollama/ollama:latest
     container_name: ynk-ollama
     restart: unless-stopped
@@ -186,8 +194,6 @@ services:
       ynk-db:
         condition: service_healthy
       ynk-redis:
-        condition: service_healthy
-      ynk-minio:
         condition: service_healthy
     ports:
       - "127.0.0.1:${API_HOST_PORT:-54000}:4000"
