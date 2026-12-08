@@ -9,21 +9,70 @@ import {
   demoSpaces, demoState, demoTasks, demoUsers, demoWorkload, buildTree,
 } from './demo';
 import { addDays } from './utils';
+import type { FeatureFlags } from './access';
 
 const TOKEN_KEY = 'ynk.token';
 const WORKSPACE_KEY = 'ynk.workspaceId';
+const refreshKey = 'ynk.refreshToken';
+const expiryKey = 'ynk.accessExpiresAt';
 
 export const getToken = () => localStorage.getItem(TOKEN_KEY);
 export const setToken = (token: string | null) => {
   if (token) localStorage.setItem(TOKEN_KEY, token);
-  else localStorage.removeItem(TOKEN_KEY);
+  else {
+    localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(expiryKey);
+  }
 };
+
+function rememberSession(session: { accessToken: string; refreshToken: string; expiresIn?: number }) {
+  if (session.expiresIn && Number.isFinite(session.expiresIn)) {
+    localStorage.setItem(expiryKey, String(Date.now() + session.expiresIn * 1000));
+  } else {
+    localStorage.removeItem(expiryKey);
+  }
+  setToken(session.accessToken);
+  localStorage.setItem(refreshKey, session.refreshToken);
+}
 
 let demoMode = true;
 let workspaceId = localStorage.getItem(WORKSPACE_KEY) ?? 'ws1';
 
 export const isDemo = () => demoMode;
 export const currentWorkspaceId = () => workspaceId;
+
+export async function exportTasksCsv(listId?: string) {
+  const previous = getToken();
+  if (previous && tokenExpiresSoon(previous)) await refreshSession(previous);
+  const response = await fetch(`/api/export/csv?${qs({ workspaceId, listId, download: '1' })}`,
+    { headers: { Authorization: `Bearer ${getToken() ?? ''}` } });
+  if (!response.ok) throw new Error('Could not export tasks');
+  const url = URL.createObjectURL(await response.blob());
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = 'ynk-export.csv';
+  anchor.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export type RecurrenceFrequency = 'daily' | 'weekly' | 'monthly' | 'yearly';
+export const taskRecurrence = {
+  get: (id: number) => request<{ rule: { rrule: string; next_run_at: string | null; active: boolean } | null }>(`/tasks/${id}/recurrence`),
+  save: (id: number, frequency: RecurrenceFrequency, interval: number) =>
+    request(`/tasks/${id}/recurrence`, { method: 'POST', body: JSON.stringify({ frequency, interval, mode: 'on_schedule' }) }),
+  createNow: (id: number) => request<{ id: number }>(`/tasks/${id}/recurrence/run`, { method: 'POST' }),
+  remove: (id: number) => request(`/tasks/${id}/recurrence`, { method: 'DELETE' }),
+};
+
+export const deleteAutomation = (id: string) => request(`/automations/${id}`, { method: 'DELETE' });
+
+export type CompanyRole = { id: string; name: string; builtin_key: string | null; permissions: { features?: FeatureFlags } };
+export const companyRoles = {
+  list: () => request<CompanyRole[]>(`/custom-roles?workspaceId=${workspaceId}`),
+  create: (name: string) => request<CompanyRole>('/custom-roles', { method: 'POST', body: JSON.stringify({ workspaceId, name }) }),
+  update: (id: string, features: FeatureFlags) => request<CompanyRole>(`/custom-roles/${id}`, { method: 'PATCH', body: JSON.stringify({ workspaceId, features }) }),
+  remove: (id: string, reassignTo: string) => request<{ reassigned: number }>(`/custom-roles/${id}`, { method: 'DELETE', body: JSON.stringify({ workspaceId, reassignTo }) }),
+};
 
 export interface AssignedComment {
   id: string;
@@ -77,12 +126,11 @@ export const companyAudit = () => isDemo() ? Promise.resolve([]) :
   );
 
 export async function registerAccount(name: string, email: string, password: string) {
-  const session = await request<{ accessToken: string; refreshToken: string }>('/auth/register', {
+  const session = await request<{ accessToken: string; refreshToken: string; expiresIn: number }>('/auth/register', {
     method: 'POST', body: JSON.stringify({ name, email, password }),
   }, false);
   selectCompany('');
-  setToken(session.accessToken);
-  localStorage.setItem('ynk.refreshToken', session.refreshToken);
+  rememberSession(session);
 }
 
 export interface TaskQuery {
@@ -101,7 +149,7 @@ export interface YnkApi {
   login: (email: string, password: string, totp?: string) => Promise<any>;
   logout: () => Promise<void>;
   me: () => Promise<User & { timezone?: string | null; isServerAdmin?: boolean }>;
-  workspace: () => Promise<typeof DEMO_WORKSPACE>;
+  workspace: () => Promise<typeof DEMO_WORKSPACE & { features?: FeatureFlags; roleKey?: string }>;
   tree: () => Promise<TreeResponse>;
   users: () => Promise<User[]>;
   tasks: {
@@ -223,35 +271,60 @@ export interface YnkApi {
 // ── Real backend ────────────────────────────────────────────────────────────
 let refreshing: Promise<boolean> | null = null;
 
-/** Rotate the refresh token once, even if several requests hit 401 together. */
-async function refreshSession(): Promise<boolean> {
+function tokenExpiresSoon(token: string): boolean {
+  const localExpiry = Number(localStorage.getItem(expiryKey));
+  if (localExpiry > 0 && Number.isFinite(localExpiry)) return localExpiry <= Date.now() + 30_000;
+  try {
+    const payload = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
+    return typeof payload.exp === 'number' && payload.exp * 1000 <= Date.now() + 30_000;
+  } catch {
+    return false;
+  }
+}
+
+/** Share a rotation across requests and browser tabs. */
+async function refreshSession(previousToken: string | null): Promise<boolean> {
   if (refreshing) return refreshing;
-  const refreshToken = localStorage.getItem('ynk.refreshToken');
-  if (!refreshToken) return false;
-  refreshing = (async () => {
+  const observedRefresh = localStorage.getItem(refreshKey);
+  const rotate = async () => {
+    const current = getToken();
+    const refreshToken = localStorage.getItem(refreshKey);
+    if (!refreshToken || !current) return false;
+    if (refreshToken !== observedRefresh || (current !== previousToken && !tokenExpiresSoon(current))) return true;
     try {
       const res = await fetch('/api/auth/refresh', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ refreshToken }),
       });
-      if (!res.ok) return false;
+      if (!res.ok) {
+        if ((res.status === 401 || res.status === 403) && localStorage.getItem(refreshKey) === refreshToken) {
+          setToken(null);
+          localStorage.removeItem(refreshKey);
+        }
+        return false;
+      }
       const data = await res.json();
-      if (!data.accessToken) return false;
-      setToken(data.accessToken);
-      if (data.refreshToken) localStorage.setItem('ynk.refreshToken', data.refreshToken);
+      if (!data.accessToken || !data.refreshToken || localStorage.getItem(refreshKey) !== refreshToken) return false;
+      rememberSession(data);
       return true;
     } catch {
       return false;
-    } finally {
-      refreshing = null;
     }
-  })();
+  };
+  const pending = async () => navigator.locks ? await navigator.locks.request('ynk.session.refresh', rotate) : await rotate();
+  refreshing = pending().finally(() => { refreshing = null; });
   return refreshing;
 }
 
 async function request<T>(path: string, options: RequestInit = {}, retry = true): Promise<T> {
-  const token = getToken();
+  const publicAuth = path === '/auth/login' || path === '/auth/register';
+  const previous = publicAuth ? null : getToken();
+  if (retry && previous && tokenExpiresSoon(previous)) {
+    const restored = await refreshSession(previous);
+    if (!restored && !getToken()) throw new Error('Your session ended. Sign in again.');
+  }
+  const token = publicAuth ? null : getToken();
   const res = await fetch(`/api${path}`, {
     ...options,
     headers: {
@@ -260,7 +333,7 @@ async function request<T>(path: string, options: RequestInit = {}, retry = true)
       ...(options.headers ?? {}),
     },
   });
-  if (res.status === 401 && retry && (await refreshSession())) {
+  if (res.status === 401 && retry && token && (await refreshSession(token))) {
     return request<T>(path, options, false);
   }
   if (!res.ok) {
@@ -279,6 +352,8 @@ async function uploadFile(file: File | Blob, filename: string, entityType: strin
   form.append('entityType', entityType);
   form.append('entityId', entityId);
   form.append('file', file, filename);
+  const previous = getToken();
+  if (previous && tokenExpiresSoon(previous)) await refreshSession(previous);
   const token = getToken();
   const res = await fetch('/api/files', {
     method: 'POST',
@@ -376,8 +451,7 @@ function parseStamp(name: string): string | undefined {
 const realApi: YnkApi = {
   init: async () => {
     const res = await fetch('/api/health', { signal: AbortSignal.timeout(1500) }).catch(() => null);
-    if (!res?.ok && getToken()) throw new Error('The YNK API is unavailable. Try again when the service is online.');
-    if (!res?.ok) return { demo: true };
+    if (!res?.ok) throw new Error('The YNK API is unavailable. Try again when the service is online.');
     if (!getToken()) return { demo: false };
     try {
       const me = await request<any>('/auth/me');
@@ -390,8 +464,7 @@ const realApi: YnkApi = {
   },
   login: async (email, password, totp) => {
     const res = await request<any>('/auth/login', { method: 'POST', body: JSON.stringify({ email, password, totp }) });
-    setToken(res.accessToken);
-    localStorage.setItem('ynk.refreshToken', res.refreshToken);
+    rememberSession(res);
     selectCompany(res.workspaces?.[0]?.id ?? '');
     return res;
   },
@@ -399,7 +472,9 @@ const realApi: YnkApi = {
     await request('/auth/logout', { method: 'POST' }).catch(() => undefined);
     setToken(null);
     selectCompany('');
-    localStorage.removeItem('ynk.refreshToken');
+    localStorage.removeItem(refreshKey);
+    const { useApp } = await import('../store/app');
+    useApp.setState({ taskTray: [], activeWorkspaceId: null, activeViewByScope: {}, expandedSpaces: [], expandedFolders: [], expandedDocs: [] });
   },
   me: async () => {
     const res = await request<any>('/auth/me');

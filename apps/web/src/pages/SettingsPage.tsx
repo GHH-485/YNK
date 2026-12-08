@@ -8,6 +8,10 @@ import {
 } from 'lucide-react';
 import { api, companies, companyAudit, isDemo } from '../lib/api';
 import { isCompanyAdmin, roleLabel, settingsTabAllowed } from '../lib/access';
+import { companyRoles } from '../lib/api';
+import { RoleSettings } from './RoleSettings';
+import { AutomationForm } from './AutomationForm';
+import { deleteAutomation } from '../lib/api';
 import { useInvalidate, useMe, useMembers, useTree, useWorkspace } from '../lib/queries';
 import { useApp } from '../store/app';
 import {
@@ -62,6 +66,11 @@ export function SettingsPage() {
   const manageMembers = isCompanyAdmin(myRole);
   const visibleTabs = TABS.filter((tab) => settingsTabAllowed(tab.id, myRole));
   const active = visibleTabs.some((tab) => tab.id === requestedTab) ? requestedTab : 'profile';
+  const roles = useQuery({
+    queryKey: ['company-roles', workspace?.id], queryFn: companyRoles.list,
+    enabled: manageMembers && active === 'members' && !isDemo(),
+  });
+  const roleOptions = roles.data?.map((role) => ({ value: role.id, label: role.name })) ?? [];
   const { data: tree } = useTree();
   const { data: aiStatus } = useQuery({ queryKey: ['ai-status'], queryFn: () => api.ai.status(), enabled: manageMembers && active === 'ai' });
   const { data: audit = [], isError: auditError, isPending: auditPending } = useQuery({
@@ -72,6 +81,7 @@ export function SettingsPage() {
   const setTheme = useApp((s) => s.setTheme);
   const [notice, setNotice] = useState<string | null>(null);
   const [profile, setProfile] = useState({ name: '', email: '', title: '', timezone: '' });
+  const [addingRule, setAddingRule] = useState(false);
   const [automations, setAutomations] = useState<Automation[]>([]);
   const [notifications, setNotifications] = useState<Record<string, boolean>>(() => {
     try { return JSON.parse(localStorage.getItem('ynk.notificationPrefs') ?? '') as Record<string, boolean>; }
@@ -207,7 +217,7 @@ export function SettingsPage() {
               <Header
                 title="Members & roles"
                 description="Role-based access control applies to workspaces, spaces, lists and API keys."
-                action={manageMembers ? <Button variant="primary" size="sm" onClick={() => setInvite({ ...invite, open: true })}><Plus size={12} /> Invite people</Button> : undefined}
+                action={manageMembers ? <Button variant="primary" size="sm" disabled={!roleOptions.length} onClick={() => setInvite({ ...invite, open: true, role: (roles.data?.find((role) => role.builtin_key === 'member')?.id ?? roleOptions[0]?.value) || '' })}><Plus size={12} /> Invite people</Button> : undefined}
               />
               {invite.open && (
                 <div className="rounded-xl border border-brand/30 bg-surface p-3">
@@ -215,10 +225,7 @@ export function SettingsPage() {
                   <div className="mt-2 flex flex-wrap items-end gap-2">
                     <Field label="Email"><input value={invite.email} onChange={(e) => setInvite({ ...invite, email: e.target.value })} placeholder="teammate@company.com" className="input w-56" /></Field>
                     <Field label="Role">
-                      <Select value={invite.role} onChange={(role) => setInvite({ ...invite, role })} options={[
-                        { value: 'member', label: 'Staff' }, { value: 'manager', label: 'Manager' },
-                        { value: 'admin', label: 'Company Admin' }, { value: 'guest', label: 'Guest' },
-                      ]} className="w-32" />
+                      <Select value={invite.role} onChange={(role) => setInvite({ ...invite, role })} options={roleOptions} className="w-32" />
                     </Field>
                     <Button size="sm" variant="primary" disabled={!invite.email} onClick={async () => {
                       try {
@@ -259,26 +266,27 @@ export function SettingsPage() {
                         </td>
                         <td className="px-3 py-2">
                           {member.id === me?.id || member.role === 'owner' || (myRole !== 'owner' && (myRole !== 'admin' || member.role === 'admin')) ? (
-                            <Badge color="#a78bfa">{roleLabel(parseRole(member))}</Badge>
+                            <Badge color="#a78bfa">{roleOptions.find((role) => role.value === member.assigned_role_id)?.label ?? roleLabel(parseRole(member))}</Badge>
                           ) : (
                             <select aria-label={`Role for ${member.name}`}
                               className="rounded-md border border-line bg-surface px-1.5 py-1 text-xs"
-                              value={savingRoles[member.id] ?? parseRole(member)}
-                              disabled={!!savingRoles[member.id]}
+                              value={savingRoles[member.id] || member.assigned_role_id || ''}
+                              disabled={!!savingRoles[member.id] || !roleOptions.length}
                               onChange={async (event) => {
                                 const role = event.target.value;
                                 setSavingRoles((current) => ({ ...current, [member.id]: role }));
                                 try {
-                                  await api.membersUpdate(member.id, { role });
+                                  await api.membersUpdate(member.id, { customRoleId: role });
                                   await refetchMembers();
-                                  flash(`${member.name} is now ${role}.`);
+                                  flash(`${member.name} is now ${roleOptions.find((option) => option.value === role)?.label ?? 'assigned'}.`);
                                 } catch (error) {
                                   flash(error instanceof Error ? error.message : 'Could not update role');
                                 } finally {
                                   setSavingRoles((current) => ({ ...current, [member.id]: '' }));
                                 }
                               }}>
-                              {['admin', 'manager', 'member', 'guest'].map((role) => <option key={role} value={role}>{roleLabel(role)}</option>)}
+                              {!member.assigned_role_id && <option value="" disabled>Select a role</option>}
+                              {roleOptions.map((role) => <option key={role.value} value={role.value}>{role.label}</option>)}
                             </select>
                           )}
                         </td>
@@ -306,6 +314,7 @@ export function SettingsPage() {
               <p className="text-2xs text-faint">
                 Roles: owner, admin, member, guest, and per-space viewer/editor. API routes re-check membership on every request and socket join.
               </p>
+              {manageMembers && !isDemo() && <RoleSettings roles={roles.data ?? []} failed={roles.isError} owner={myRole === 'owner'} onSave={async () => { await Promise.all([roles.refetch(), refetchMembers()]); invalidate('workspace'); }} />}
             </section>
           )}
 
@@ -378,22 +387,13 @@ export function SettingsPage() {
 
           {active === 'automations' && (
             <section className="space-y-3">
-              <Header title="Automations" description="Trigger → condition → action rules executed by the worker queue." action={<Button size="sm" variant="primary" onClick={async () => {
-                const name = window.prompt('Automation name');
-                if (!name) return;
-                const event = window.prompt('Trigger event (task_created, status_changed, priority_changed, assignee_added, assignee_removed, custom_field_changed)', 'task_created') ?? 'task_created';
-                try {
-                  await api.automations.create({
-                    name,
-                    trigger: { event },
-                    actions: [{ type: 'notify' }],
-                  });
-                  setAutomations(await api.automations.list());
-                  flash(`Automation “${name}” created.`);
-                } catch (err) {
-                  flash(err instanceof Error ? err.message : 'Could not create automation');
-                }
-              }}><Plus size={12} /> New automation</Button>} />
+              <Header title="Automations" description="Send a notification when a task matches a rule."
+                action={<Button size="sm" variant="primary" onClick={() => setAddingRule(true)}><Plus size={12} /> New automation</Button>} />
+              {addingRule && <AutomationForm onCancel={() => setAddingRule(false)} onSave={async () => {
+                setAutomations(await api.automations.list());
+                setAddingRule(false);
+                flash('Automation saved.');
+              }} />}
               {automations.map((automation) => (
                 <div key={automation.id} className="flex items-center gap-3 rounded-xl border border-line bg-surface p-3">
                   <Zap size={14} className="text-warning" />
@@ -405,6 +405,15 @@ export function SettingsPage() {
                     </p>
                   </div>
                   <Toggle checked={automation.enabled} onChange={(enabled) => void toggleAutomation(automation, enabled)} />
+                  <Button size="sm" variant="outline" onClick={async () => {
+                    if (!window.confirm(`Delete ${automation.name}?`)) return;
+                    try {
+                      await deleteAutomation(automation.id);
+                      setAutomations(await api.automations.list());
+                    } catch (error) {
+                      flash(error instanceof Error ? error.message : 'Could not delete the rule');
+                    }
+                  }}>Delete rule</Button>
                 </div>
               ))}
               {!automations.length && (

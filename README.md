@@ -190,6 +190,12 @@ New companies and the first server workspace start with a General space and star
 
 The Developer console requires the server-admin flag and matches `YNK_DEVELOPER_USER_ID` when configured. Otherwise it matches the configured `YNK_BOOTSTRAP_EMAIL`. Companies have no application-level seat, company-count, or task-creation quota. List endpoints paginate results.
 
+In **Settings → Members & roles**, workspace administrators can assign invited and active members to Company Admin, CEO, Manager, Staff, Accountant, Guest, or a custom role. CEO, Accountant, and custom roles start with Staff-level access. Feature switches restrict access within the existing workspace and item permissions. Deleting a role requires a replacement for its members. The workspace owner retains recovery access and can delete the Company Admin role.
+
+For existing deployments, apply `infra/postgres/migrations/20261209_workspace_roles.sql` before deploying the role-aware API. The migration preserves legacy memberships. Fresh deployments initialize the same catalog automatically.
+
+**Teams Hub** shows Managers, CEO, Admins, and the Owner how estimated work compares with member capacity. Those roles and Accountants can export visible tasks as CSV from Everything or a list. Task managers can schedule occurrences from a task's **Recurring task template** panel. Each occurrence starts with an unchecked copy of its template's checklist. Company Admins can create task notification rules under **Settings → Automations**.
+
 Move a task into **In Review** to put it in the team review queue. A Manager or company Admin can approve it or request changes and leave a note. Staff can complete it after approval. Company Admins can read review and membership events in **Settings → Security**.
 
 Existing installations should apply `infra/postgres/migrations/20261208_task_review_and_manager.sql` before restarting the API with this release. The migration keeps current memberships and tasks.

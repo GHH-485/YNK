@@ -2,7 +2,7 @@ import { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { one, q } from '../db';
 import { badRequest, notFound, parse, uuidParam } from '../lib/http';
-import { requireScopeAccess, requireTaskAccess, requireTaskManager, requireWorkspaceAccess, visibleListIds } from '../lib/permissions';
+import { requireScopeAccess, requireTaskAccess, requireLeadership, requireWorkspaceAccess, visibleListIds } from '../lib/permissions';
 import { logActivity } from '../lib/activity';
 
 export default async function planningRoutes(app: FastifyInstance) {
@@ -361,15 +361,22 @@ export default async function planningRoutes(app: FastifyInstance) {
 
   // ── Workload / capacity ──────────────────────────────────────────────────
   app.get('/reports/workload', { preHandler: [app.authenticate] }, async (req) => {
-    const { workspaceId, spaceId, from, to } = req.query as Record<string, string>;
-    await requireTaskManager(req.user.sub, workspaceId);
+    const { workspaceId, spaceId, from, to } = parse(z.object({
+      workspaceId: z.string().uuid(), spaceId: z.string().uuid().optional(),
+      from: z.string().date().optional(), to: z.string().date().optional(),
+    }), req.query);
+    await requireLeadership(req.user.sub, workspaceId);
     const listIds = await visibleListIds(req.user.sub, workspaceId);
     const start = from ?? new Date().toISOString().slice(0, 10);
-    const end = to ?? new Date(Date.now() + 7 * 864e5).toISOString().slice(0, 10);
+    const end = to ?? new Date(Date.parse(start) + 6 * 864e5).toISOString().slice(0, 10);
+    const days = (Date.parse(end) - Date.parse(start)) / 864e5 + 1;
+    if (days < 1 || days > 366) throw badRequest('Choose a capacity period of up to one year');
+    const weekdays = Array.from({ length: days }, (_, day) => new Date(Date.parse(start) + day * 864e5).getUTCDay())
+      .filter((day) => day > 0 && day < 6).length;
     const members = await q<any>(
       `SELECT u.id, u.name, u.avatar_url, wm.capacity_hours_day, wm.points_per_sprint, wm.role
        FROM workspace_members wm JOIN users u ON u.id=wm.user_id
-       WHERE wm.workspace_id=$1 AND wm.status='active' ORDER BY u.name`,
+       WHERE wm.workspace_id=$1 AND wm.status='active' AND u.deleted_at IS NULL ORDER BY u.name`,
       [workspaceId],
     );
     const tasks = await q<any>(
@@ -380,10 +387,11 @@ export default async function planningRoutes(app: FastifyInstance) {
        JOIN lists l ON l.id=t.primary_list_id
        LEFT JOIN statuses s ON s.id=t.status_id
        WHERE t.workspace_id=$1 AND t.deleted_at IS NULL AND t.completed_at IS NULL
-         AND ($2::uuid IS NULL OR l.space_id=$2) AND l.id=ANY($3::uuid[])`,
-      [workspaceId, spaceId ?? null, listIds],
+         AND ($2::uuid IS NULL OR l.space_id=$2) AND l.id=ANY($3::uuid[])
+         AND (t.due_date IS NULL OR t.due_date::date <= $4::date)
+       ORDER BY t.due_date NULLS LAST,t.id`,
+      [workspaceId, spaceId ?? null, listIds, end],
     );
-    const weekdays = 5;
     const workload = members.map((m) => {
       const mine = tasks.filter((t) => (t.assignees ?? []).includes(m.id));
       const estimateMinutes = mine.reduce((a, t) => a + Number(t.time_estimate ?? 0), 0);
@@ -403,7 +411,7 @@ export default async function planningRoutes(app: FastifyInstance) {
   // ── Reporting for dashboard widgets ──────────────────────────────────────
   app.get('/reports/chart', { preHandler: [app.authenticate] }, async (req) => {
     const { workspaceId, groupBy, listId, spaceId, metric } = req.query as Record<string, string>;
-    await requireTaskManager(req.user.sub, workspaceId);
+    await requireLeadership(req.user.sub, workspaceId);
     const listIds = await visibleListIds(req.user.sub, workspaceId);
     const groupColumn =
       groupBy === 'priority' ? 't.priority' :
@@ -435,7 +443,7 @@ export default async function planningRoutes(app: FastifyInstance) {
 
   app.get('/reports/overview', { preHandler: [app.authenticate] }, async (req) => {
     const { workspaceId, spaceId } = req.query as Record<string, string>;
-    await requireTaskManager(req.user.sub, workspaceId);
+    await requireLeadership(req.user.sub, workspaceId);
     const listIds = await visibleListIds(req.user.sub, workspaceId);
     const stats = await one<any>(
       `SELECT count(*) AS total,

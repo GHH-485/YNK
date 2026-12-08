@@ -6,7 +6,7 @@ import { api } from '../lib/api';
 import { useTask } from '../lib/queries';
 import { Button } from './ui';
 
-function TrayItem({ id }: { id: number }) {
+function TrayItem({ id, timeAllowed }: { id: number; timeAllowed: boolean }) {
   const { data: task } = useTask(id);
   const removeFromTray = useApp((s) => s.removeFromTray);
   const openTask = useApp((s) => s.openTask);
@@ -14,8 +14,8 @@ function TrayItem({ id }: { id: number }) {
   const [now, setNow] = useState(Date.now());
 
   useEffect(() => {
-    api.time.active().then(setTimer).catch(() => undefined);
-  }, []);
+    if (timeAllowed) api.time.active().then(setTimer).catch(() => undefined);
+  }, [timeAllowed]);
   useEffect(() => {
     if (!timer) return;
     const interval = setInterval(() => setNow(Date.now()), 1000);
@@ -32,7 +32,7 @@ function TrayItem({ id }: { id: number }) {
         {task.title}
       </button>
       {running && <span className="text-2xs tabular-nums text-success">{fmtDuration((now - timer!.startedAt) / 1000)}</span>}
-      <button
+      {timeAllowed && <button
         onClick={async () => {
           if (running) { await api.time.stop(); setTimer(null); }
           else { await api.time.start(id); setTimer({ taskId: id, startedAt: Date.now() }); }
@@ -41,7 +41,7 @@ function TrayItem({ id }: { id: number }) {
         aria-label={running ? 'Stop timer' : 'Start timer'}
       >
         {running ? <Square size={11} /> : <Play size={11} />}
-      </button>
+      </button>}
       <button onClick={() => removeFromTray(id)} className="icon-btn h-6 w-6" aria-label="Remove from tray">
         <X size={11} />
       </button>
@@ -49,7 +49,7 @@ function TrayItem({ id }: { id: number }) {
   );
 }
 
-export function TaskTray() {
+export function TaskTray({ timeAllowed }: { timeAllowed: boolean }) {
   const tray = useApp((s) => s.taskTray);
   const open = useApp((s) => s.trayOpen);
   const toggle = useApp((s) => s.toggleTray);
@@ -57,8 +57,8 @@ export function TaskTray() {
   const [now, setNow] = useState(Date.now());
 
   useEffect(() => {
-    api.time.active().then(setTimer).catch(() => undefined);
-  }, [tray.length]);
+    if (timeAllowed) api.time.active().then(setTimer).catch(() => undefined);
+  }, [tray.length, timeAllowed]);
   useEffect(() => {
     if (!timer) return;
     const interval = setInterval(() => setNow(Date.now()), 1000);
@@ -71,7 +71,7 @@ export function TaskTray() {
     <div className="fixed bottom-3 right-3 z-30 w-[300px] max-w-[calc(100vw-1.5rem)]">
       {open && (
         <div className="mb-1 space-y-1 rounded-xl border border-line bg-bg/95 p-1.5 shadow-pop backdrop-blur-md">
-          {tray.map((id) => <TrayItem key={id} id={id} />)}
+          {tray.map((id) => <TrayItem key={id} id={id} timeAllowed={timeAllowed} />)}
           {!tray.length && <p className="p-2 text-2xs text-faint">Minimized tasks appear here.</p>}
         </div>
       )}

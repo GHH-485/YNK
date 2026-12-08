@@ -10,8 +10,8 @@ import { ViewRenderer } from '../views';
 import { AvatarStack, Button, Menu, MenuItem, Modal, Spinner } from '../components/ui';
 import { cn, fmtDate, PRIORITY_META } from '../lib/utils';
 import type { Status, ViewType } from '../lib/types';
-import { api, currentWorkspaceId } from '../lib/api';
-import { managesTasks } from '../lib/access';
+import { api, currentWorkspaceId, exportTasksCsv } from '../lib/api';
+import { canExport, managesTasks } from '../lib/access';
 
 const FALLBACK_STATUSES: Status[] = [
   { id: 'st1', name: 'Backlog', color: '#94a3b8', bucket: 'not_started', position: 0 },
@@ -47,6 +47,8 @@ export function WorkspacePage({ scope }: { scope: 'list' | 'space' | 'folder' | 
   const [listName, setListName] = useState('');
   const [creatingList, setCreatingList] = useState(false);
   const [createError, setCreateError] = useState('');
+  const [exportError, setExportError] = useState('');
+  const [exporting, setExporting] = useState(false);
 
   const list = tree?.spaces.flatMap((s) => s.lists).find((l) => l.id === scopeId);
   const space = tree?.spaces.find((s) => s.id === scopeId) ?? (list ? tree?.spaces.find((s) => s.id === list.space_id) : undefined);
@@ -177,10 +179,20 @@ export function WorkspacePage({ scope }: { scope: 'list' | 'space' | 'folder' | 
   }, [filtered, members]);
 
   const overdue = filtered.filter((t) => t.due_date && !t.completed_at && new Date(t.due_date) < new Date()).length;
+  const exportButton = (scope === 'everything' || scope === 'list') && canExport(workspace?.role, workspace?.roleKey) &&
+    <Button variant="outline" size="sm" disabled={exporting} onClick={async () => {
+      setExporting(true);
+      setExportError('');
+      try { await exportTasksCsv(scope === 'list' ? scopeId : undefined); }
+      catch (error) { setExportError(error instanceof Error ? error.message : 'Export failed'); }
+      finally { setExporting(false); }
+    }}>Export CSV</Button>;
 
   if (workspace && !canEdit) return (
     <section className="h-full overflow-y-auto p-4">
       <h1 className="text-lg font-semibold">{title}</h1>
+      {exportButton}
+      {exportError && <p role="alert" className="text-danger">{exportError}</p>}
       <p className="mb-3 text-xs text-muted">{workspace.role === 'guest' ? 'Read-only access' : 'Open an assigned task to update your work.'}</p>
       {tasksLoading ? <Spinner /> : tasks.length === 0 ? <p className="text-sm text-muted">No tasks.</p> : tasks.map((task) => (
         <button key={task.id} className="block w-full rounded p-2 text-left text-sm hover:bg-surface" onClick={() => openTask(task.id)}>{task.title}</button>
@@ -213,6 +225,7 @@ export function WorkspacePage({ scope }: { scope: 'list' | 'space' | 'folder' | 
           </div>
         </div>
         <div className="ml-auto flex items-center gap-2">
+          {exportButton}
           {overdue > 0 && <span className="rounded-full bg-danger/10 px-2 py-0.5 text-2xs font-medium text-danger">{overdue} overdue</span>}
           <AvatarStack users={scopeMembers} size={24} max={4} />
           <Button variant="outline" size="sm" className="hidden sm:inline-flex"><Share2 size={12} /> Share</Button>
@@ -226,6 +239,7 @@ export function WorkspacePage({ scope }: { scope: 'list' | 'space' | 'folder' | 
           </Menu>
         </div>
       </div>
+      {exportError && <p role="alert" className="px-4 text-danger">{exportError}</p>}
 
       <ViewBar
         key={`${scopeId}:${searchParams.get('new') ?? ''}`}

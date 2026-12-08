@@ -3,7 +3,7 @@ import { logActivity } from './activity';
 import { enqueueTrigger } from '../queues';
 import { badRequest, forbidden, richTextToPlain } from './http';
 import { indexEntity } from '../services/ai';
-import { canManageTasks, requireScopeAccess, requireTaskAccess, requireTaskManager } from './permissions';
+import { canManageTasks, requireScopeAccess, requireTaskAccess, requireTaskManager, requireWorkspaceAccess } from './permissions';
 
 async function validateAssignees(workspaceId: string, listId: string, userIds: string[]) {
   for (const userId of new Set(userIds)) {
@@ -458,11 +458,15 @@ export async function listTasks(params: {
   parentId?: number | null;
   includeSubtasks?: boolean;
   showClosed?: boolean;
+  includeArchived?: boolean;
   search?: string;
   limit?: number;
   offset?: number;
 }): Promise<any[]> {
-  const where: string[] = ['v.workspace_id = $1', 'v.archived = false'];
+  const access = await requireWorkspaceAccess(params.viewerId, params.workspaceId);
+  if (access.features.tasks === false) throw forbidden('Tasks are disabled for your role');
+  const where: string[] = ['v.workspace_id = $1'];
+  if (!params.includeArchived) where.push('v.archived = false');
   const values: unknown[] = [params.workspaceId];
 
   const add = (sql: string, value: unknown) => {
@@ -548,7 +552,7 @@ export async function listTasks(params: {
                FROM checklists c JOIN checklist_items i ON i.checklist_id=c.id WHERE c.task_id=v.id) AS checklist
      FROM v_tasks v
      WHERE ${where.join(' AND ')}
-     ORDER BY ${sorts}
+     ORDER BY ${sorts}, v.id
      LIMIT $${limitIdx} OFFSET $${values.length}`,
     values,
   );

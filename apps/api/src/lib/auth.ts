@@ -57,15 +57,15 @@ export async function createSession(
 }
 
 export async function rotateSession(refreshToken: string) {
+  const next = randomToken();
   const row = await one<any>(
-    `SELECT s.id AS session_id, s.user_id, u.email, u.name, u.is_server_admin
-     FROM sessions s JOIN users u ON u.id = s.user_id
-     WHERE s.refresh_token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > now()`,
-    [sha256(refreshToken)],
+    `UPDATE sessions s SET refresh_token_hash=$2 FROM users u
+     WHERE u.id=s.user_id AND u.deleted_at IS NULL AND s.refresh_token_hash=$1
+       AND s.revoked_at IS NULL AND s.expires_at > now()
+     RETURNING s.id AS session_id,s.user_id,u.email,u.name,u.is_server_admin`,
+    [sha256(refreshToken), sha256(next)],
   );
   if (!row) throw unauthorized('Invalid refresh token');
-  const next = randomToken();
-  await q('UPDATE sessions SET refresh_token_hash=$1 WHERE id=$2', [sha256(next), row.session_id]);
   return {
     accessToken: signAccess(
       { id: row.user_id, email: row.email, name: row.name, is_server_admin: row.is_server_admin },

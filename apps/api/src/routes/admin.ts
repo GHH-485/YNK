@@ -255,6 +255,11 @@ export default async function adminRoutes(app: FastifyInstance) {
       const { rows: [company] } = await client.query('SELECT id, owner_id FROM workspaces WHERE id=$1 AND deleted_at IS NULL FOR UPDATE', [id]);
       const { rows: [user] } = await client.query('SELECT id FROM users WHERE email=$1 AND deleted_at IS NULL', [email.toLowerCase()]);
       if (!company || !user) throw notFound('Company or registered account not found');
+      await client.query(
+        `INSERT INTO custom_roles (workspace_id,name,builtin_key,permissions)
+         VALUES ($1,'Company Admin','admin','{}') ON CONFLICT (workspace_id,name)
+         DO UPDATE SET builtin_key='admin'`, [id],
+      );
       if (role === 'owner') {
         await client.query("UPDATE workspace_members SET role='admin' WHERE workspace_id=$1 AND user_id<>$2 AND role='owner'", [id, user.id]);
         await client.query('UPDATE workspaces SET owner_id=$2 WHERE id=$1', [id, user.id]);
@@ -264,7 +269,7 @@ export default async function adminRoutes(app: FastifyInstance) {
          VALUES ($1,$2,$3,'active')
          ON CONFLICT (workspace_id,user_id) DO UPDATE SET
            role=CASE WHEN workspace_members.role='owner' THEN workspace_members.role ELSE EXCLUDED.role END,
-           status='active' RETURNING role, status`,
+           custom_role_id=NULL, status='active' RETURNING role, status`,
         [id, user.id, role],
       );
       await client.query(

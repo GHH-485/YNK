@@ -6,6 +6,7 @@ import { WorkspacePage } from './pages/WorkspacePage';
 import { DocsPage } from './pages/DocsPage';
 import { ChatPage } from './pages/ChatPage';
 import { DashboardPage } from './pages/DashboardPage';
+import { TeamsPage } from './pages/TeamsPage';
 import { GoalsPage } from './pages/GoalsPage';
 import { TimePage } from './pages/TimePage';
 import { AiPage } from './pages/AiPage';
@@ -84,6 +85,7 @@ export default function App() {
         <Route path="/chat" element={<ChatPage />} />
         <Route path="/chat/:id" element={<ChatPage />} />
         <Route path="/dashboard" element={<DashboardPage />} />
+        <Route path="/teams" element={<TeamsPage />} />
         <Route path="/whiteboard" element={<WhiteboardPage />} />
         <Route path="/goals" element={<GoalsPage />} />
         <Route path="/time" element={<TimePage />} />

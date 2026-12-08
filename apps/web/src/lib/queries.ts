@@ -47,8 +47,10 @@ export const useMembers = () => {
 export const useMe = () =>
   useQuery({ queryKey: keys.me, queryFn: () => api.me(), staleTime: 60_000 });
 
-export const useTasks = (query: TaskQuery) =>
-  useQuery({ queryKey: keys.tasks(query), queryFn: () => api.tasks.list(query) });
+export const useTasks = (query: TaskQuery) => {
+  const { data: workspace } = useWorkspace();
+  return useQuery({ queryKey: keys.tasks(query), queryFn: () => api.tasks.list(query), enabled: Boolean(workspace) && workspace?.features?.tasks !== false });
+};
 
 export const useTask = (id: number | null) =>
   useQuery({

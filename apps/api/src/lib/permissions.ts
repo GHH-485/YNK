@@ -1,6 +1,23 @@
 import { one, q } from '../db';
 import { forbidden, notFound, unauthorized } from './http';
 import { env } from '../env';
+import { AsyncLocalStorage } from 'node:async_hooks';
+
+export const workspaceFeatures = ['tasks', 'docs', 'chat', 'whiteboard', 'goals', 'time', 'ai', 'dashboard'] as const;
+type WorkspaceFeature = typeof workspaceFeatures[number];
+export const workspaceFeatureContext = new AsyncLocalStorage<WorkspaceFeature>();
+
+export function featureForRoute(url: string): WorkspaceFeature | undefined {
+  if (url === '/api/tasks/:id/time') return 'time';
+  const path = url.replace(/^\/api\//, '').split('/')[0];
+  if (['tasks', 'dependencies', 'checklists', 'checklist-items', 'lineup', 'task-types'].includes(path)) return 'tasks';
+  if (['docs', 'wiki', 'doc-pages'].includes(path)) return 'docs';
+  if (['chat', 'channels', 'messages', 'calls'].includes(path)) return 'chat';
+  if (['time', 'timesheets'].includes(path)) return 'time';
+  if (['reports', 'sprints'].includes(path)) return 'dashboard';
+  if (path === 'whiteboards') return 'whiteboard';
+  if (path === 'goals' || path === 'ai') return path;
+}
 
 export type Access = 'view' | 'comment' | 'edit' | 'full';
 export type WorkspaceRole = 'owner' | 'admin' | 'manager' | 'member' | 'guest';
@@ -44,6 +61,8 @@ export interface AccessResult {
   access: Access;
   viaCustomRole: boolean;
   isSpaceMember: boolean;
+  features: Partial<Record<WorkspaceFeature, boolean>>;
+  roleKey: string;
 }
 
 /** Resolve a user's effective access at a workspace scope. Throws if not a member. */
@@ -52,9 +71,11 @@ export async function resolveWorkspaceAccess(
   workspaceId: string,
 ): Promise<AccessResult> {
   const row = await one<any>(
-    `SELECT m.role, m.custom_role_id, r.permissions AS custom_permissions
+    `SELECT m.role, m.custom_role_id, r.builtin_key, r.permissions AS custom_permissions
      FROM workspace_members m
-     LEFT JOIN custom_roles r ON r.id = m.custom_role_id
+     JOIN workspaces w ON w.id=m.workspace_id AND w.deleted_at IS NULL
+     LEFT JOIN custom_roles r ON r.workspace_id=m.workspace_id AND
+       (r.id=m.custom_role_id OR (m.custom_role_id IS NULL AND r.builtin_key=m.role::text))
      WHERE m.workspace_id = $1 AND m.user_id = $2 AND m.status = 'active'`,
     [workspaceId, userId],
   );
@@ -62,12 +83,15 @@ export async function resolveWorkspaceAccess(
 
   let access = ROLE_ACCESS[row.role as WorkspaceRole];
   let viaCustomRole = false;
-  const perms = row.custom_permissions as { workspace?: string[] } | null;
+  const perms = row.custom_permissions as { workspace?: string[]; features?: AccessResult['features'] } | null;
+  const features = row.role === 'owner' ? {} : (perms?.features ?? {});
+  const feature = workspaceFeatureContext.getStore();
+  if (feature && features[feature] === false) throw forbidden('This feature is disabled for your role');
   if (row.role !== 'guest' && perms?.workspace?.includes('full')) {
     access = 'full';
     viaCustomRole = true;
   }
-  return { role: row.role, access, viaCustomRole, isSpaceMember: false };
+  return { role: row.role, access, viaCustomRole, isSpaceMember: false, features, roleKey: row.builtin_key ?? row.role };
 }
 
 export async function requireWorkspaceAccess(
@@ -87,7 +111,16 @@ export async function requireCompanyAdmin(userId: string, workspaceId: string): 
 
 export async function requireTaskManager(userId: string, workspaceId: string): Promise<AccessResult> {
   const access = await requireWorkspaceAccess(userId, workspaceId, 'edit');
+  if (access.features.tasks === false && workspaceFeatureContext.getStore() !== 'dashboard') throw forbidden('Tasks are disabled for your role');
   if (!canManageTasks(access.role)) throw forbidden('Task management requires a Manager or company administrator');
+  return access;
+}
+
+export async function requireLeadership(userId: string, workspaceId: string, exportAccess = false) {
+  const access = await requireWorkspaceAccess(userId, workspaceId, 'edit');
+  if (!canManageTasks(access.role) && access.roleKey !== 'ceo' && !(exportAccess && access.roleKey === 'accountant')) {
+    throw forbidden('This action requires workspace leadership access');
+  }
   return access;
 }
 
@@ -195,6 +228,7 @@ export async function requireTaskAccess(userId: string, taskId: number, need: Ac
     },
     need,
   );
+  if (access.features.tasks === false) throw forbidden('Tasks are disabled for your role');
   if (need === 'edit' && access.role === 'member' && task.created_by !== userId &&
       !await one('SELECT 1 FROM task_assignees WHERE task_id=$1 AND user_id=$2', [taskId, userId])) {
     throw forbidden('Staff can update tasks assigned to them or tasks they created');
@@ -211,7 +245,8 @@ export async function requireDocAccess(userId: string, docId: string, need: Acce
     [docId],
   );
   if (!doc) throw notFound('Document not found');
-  await requireWorkspaceAccess(userId, doc.workspace_id, 'edit');
+  const workspace = await requireWorkspaceAccess(userId, doc.workspace_id, 'edit');
+  if (workspace.features.docs === false) throw forbidden('Docs are disabled for your role');
   const access = await requireScopeAccess(
     userId,
     { workspaceId: doc.workspace_id, spaceId: doc.space_id, spacePrivacy: doc.space_privacy },

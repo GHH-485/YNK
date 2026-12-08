@@ -8,7 +8,7 @@ import {
 } from '../lib/tasks';
 import { logActivity, mentionTargets, notify } from '../lib/activity';
 import { addJob, Q } from '../queues';
-import { parseHumanSchedule } from '../lib/recurrence';
+import { nextOccurrence, parseHumanSchedule, spawnOccurrence } from '../lib/recurrence';
 
 const filtersSchema = z.array(z.object({ field: z.string(), op: z.string(), value: z.unknown().optional() })).optional();
 const sortsSchema = z.array(z.object({ field: z.string(), dir: z.enum(['asc', 'desc']) })).optional();
@@ -452,6 +452,12 @@ export default async function taskRoutes(app: FastifyInstance) {
     );
   });
 
+  app.get('/tasks/:id/recurrence', { preHandler: [app.authenticate] }, async (req) => {
+    const id = intParam((req.params as any).id);
+    await requireTaskAccess(req.user.sub, id, 'view');
+    return { rule: await one('SELECT rrule,mode,next_run_at,active FROM recurring_rules WHERE task_id=$1', [id]) ?? null };
+  });
+
   app.post('/tasks/:id/recurrence', { preHandler: [app.authenticate] }, async (req) => {
     const id = intParam((req.params as any).id);
     const { task } = await requireTaskAccess(req.user.sub, id, 'edit');
@@ -459,24 +465,34 @@ export default async function taskRoutes(app: FastifyInstance) {
     const body = parse(
       z.object({
         frequency: z.enum(['daily', 'weekly', 'monthly', 'yearly']),
-        interval: z.number().min(1).max(52).optional(),
-        weekdays: z.array(z.number().min(0).max(6)).optional(),
+        interval: z.number().int().min(1).max(52).optional(),
+        weekdays: z.array(z.number().int().min(0).max(6)).optional(),
         mode: z.enum(['on_schedule', 'on_complete']).optional(),
         timezone: z.string().optional(),
       }),
       req.body,
     );
     const rrule = parseHumanSchedule(body);
+    const mode = body.mode ?? 'on_schedule';
     const row = await one(
       `INSERT INTO recurring_rules (task_id, rrule, mode, timezone, next_run_at)
-       VALUES ($1,$2,$3,$4, now() + interval '1 day')
+       VALUES ($1,$2,$3,$4,$5)
        ON CONFLICT (task_id) DO UPDATE SET rrule=EXCLUDED.rrule, mode=EXCLUDED.mode,
-         timezone=EXCLUDED.timezone, active=true
+         timezone=EXCLUDED.timezone, next_run_at=EXCLUDED.next_run_at, active=true
        RETURNING *`,
-      [id, rrule, body.mode ?? 'on_complete', body.timezone ?? 'UTC'],
+      [id, rrule, mode, body.timezone ?? 'UTC', mode === 'on_schedule' ? nextOccurrence(rrule, new Date()) : null],
     );
     await logActivity({ workspaceId: task.workspace_id, entityType: 'task', entityId: id, actorId: req.user.sub, verb: 'task.recurrence_set', newValue: { rrule } });
     return row;
+  });
+
+  app.post('/tasks/:id/recurrence/run', { preHandler: [app.authenticate] }, async (req) => {
+    const id = intParam((req.params as any).id);
+    const { task } = await requireTaskAccess(req.user.sub, id, 'edit');
+    await requireTaskManager(req.user.sub, task.workspace_id);
+    const createdId = await spawnOccurrence(id, new Date());
+    if (!createdId) throw badRequest('Set an active recurrence first');
+    return { id: createdId };
   });
 
   app.delete('/tasks/:id/recurrence', { preHandler: [app.authenticate] }, async (req) => {

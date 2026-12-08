@@ -8,7 +8,7 @@ import { cn } from '../lib/utils';
 import { api } from '../lib/api';
 import { useApp } from '../store/app';
 import { useTree, useWorkspace } from '../lib/queries';
-import { isStaff, managesTasks } from '../lib/access';
+import { companyPageAllowed, isStaff, managesTasks } from '../lib/access';
 import type { SearchResults } from '../lib/types';
 import { Avatar, Kbd } from './ui';
 
@@ -73,6 +73,7 @@ export function CommandPalette() {
       { id: 'docs', group: 'Navigate', label: 'Docs & Wiki', icon: FileText, run: () => navigate('/docs') },
       { id: 'chat', group: 'Navigate', label: 'Chat', icon: Hash, run: () => navigate('/chat') },
       { id: 'dashboard', group: 'Navigate', label: 'Dashboards', icon: LayoutDashboard, run: () => navigate('/dashboard') },
+      { id: 'teams', group: 'Navigate', label: 'Teams Hub', icon: LayoutDashboard, run: () => navigate('/teams') },
       { id: 'goals', group: 'Navigate', label: 'Goals & OKRs', icon: Target, run: () => navigate('/goals') },
       { id: 'time', group: 'Navigate', label: 'Time tracking', icon: Timer, run: () => navigate('/time') },
       { id: 'ai', group: 'Navigate', label: 'Ask YNK Brain', icon: Sparkles, run: () => navigate('/ai') },
@@ -92,11 +93,12 @@ export function CommandPalette() {
       })),
     );
     const actions = base.filter(({ id }) => {
-      if (id === 'dashboard' || id === 'newtask') return manager;
+      if (id === 'newtask') return manager && workspace?.features?.tasks !== false;
+      if (!companyPageAllowed(id === 'newdoc' ? '/docs' : `/${id}`, workspace?.role, false, workspace?.features, workspace?.roleKey)) return false;
       return staff || ['home', 'everything', 'settings', 'theme'].includes(id);
     });
-    return [...actions, ...spaces, ...lists];
-  }, [navigate, tree, staff, manager]);
+    return workspace?.features?.tasks === false ? actions : [...actions, ...spaces, ...lists];
+  }, [navigate, tree, staff, manager, workspace]);
 
   const filteredActions = query
     ? actions.filter((a) => a.label.toLowerCase().includes(query.toLowerCase())).slice(0, 5)

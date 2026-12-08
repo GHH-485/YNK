@@ -7,8 +7,8 @@ import { cn } from '../lib/utils';
 
 export function LoginPage() {
   const navigate = useNavigate();
-  const [email, setEmail] = useState(isDemo() ? 'owner@ynk.local' : '');
-  const [password, setPassword] = useState(isDemo() ? 'ChangeMe123!' : '');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [totp, setTotp] = useState('');
   const [needTotp, setNeedTotp] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -26,10 +26,10 @@ export function LoginPage() {
         window.location.assign('/companies');
         return;
       }
-      await api.login(email, password, totp || undefined);
+      await api.login(email.trim(), password, totp || undefined);
       // Re-run the bootstrap against the authenticated API instead of routing
       // into the session guard with stale auth state.
-      window.location.assign('/');
+      window.location.replace('/');
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Sign in failed';
       if (/totp|2fa/i.test(message)) setNeedTotp(true);

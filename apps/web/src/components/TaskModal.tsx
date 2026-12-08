@@ -14,6 +14,7 @@ import {
 } from '../lib/queries';
 import { api, isDemo, submitTaskReview, type ReviewDecision } from '../lib/api';
 import { managesTasks } from '../lib/access';
+import { RecurrenceEditor } from './RecurrenceEditor';
 import { useApp } from '../store/app';
 import {
   Avatar, AvatarStack, Badge, Button, Checkbox, IconButton, Menu, MenuItem, Modal,
@@ -49,6 +50,7 @@ export function TaskModal() {
   const { data: members = [] } = useMembers();
   const { data: tree } = useTree();
   const { data: workspace } = useWorkspace();
+  const timeAllowed = Boolean(workspace) && workspace?.features?.time !== false;
   const canManage = task?.canManage ?? managesTasks(workspace?.role);
   const update = useUpdateTask();
   const createTask = useCreateTask();
@@ -88,18 +90,18 @@ export function TaskModal() {
   }, [task?.id]);
 
   useEffect(() => {
-    if (!taskId || !task || task.canEdit === false) return;
+    if (!timeAllowed || !taskId || !task || task.canEdit === false) return;
     api.time.active().then(setTimer).catch(() => undefined);
-  }, [taskId, task?.id, task?.canEdit]);
+  }, [taskId, task?.id, task?.canEdit, timeAllowed]);
 
   useEffect(() => {
     api.tags().then(setTags).catch(() => setTags([]));
   }, []);
 
   useEffect(() => {
-    if (!taskId || !task || task.canEdit === false) return;
+    if (!timeAllowed || !taskId || !task || task.canEdit === false) return;
     api.time.taskEntries(taskId).then(setTimeEntries).catch(() => setTimeEntries([]));
-  }, [taskId, task?.id, task?.canEdit, timer]);
+  }, [taskId, task?.id, task?.canEdit, timer, timeAllowed]);
 
   useEffect(() => {
     if (!savedFlash) return;
@@ -242,7 +244,7 @@ export function TaskModal() {
                   {task.review_state === 'changes_requested' && <Badge color="#f59e0b">Changes requested</Badge>}
                   {task.time_estimate ? <Badge color="#64748b">{fmtMinutes(task.time_estimate)} est.</Badge> : null}
                   {task.time_tracked ? <Badge color="#22c55e">{fmtDuration(task.time_tracked)} tracked</Badge> : null}
-                  <button
+                  {timeAllowed && <button
                     className={cn('flex items-center gap-1 rounded-md px-1.5 py-0.5 text-2xs', running ? 'bg-success/10 text-success' : 'text-muted hover:bg-elevated')}
                     onClick={async () => {
                       if (running) { await api.time.stop(); setTimer(null); }
@@ -251,7 +253,7 @@ export function TaskModal() {
                   >
                     {running ? <Square size={10} /> : <Play size={10} />}
                     {running ? 'Stop timer' : 'Start timer'}
-                  </button>
+                  </button>}
                 </div>
                 {task.review_note && <p className="mt-2 whitespace-pre-wrap break-words text-xs text-muted">Review note: {task.review_note}</p>}
                 {actionError && <p role="alert" className="mt-2 text-xs text-danger">{actionError}</p>}
@@ -266,7 +268,7 @@ export function TaskModal() {
               </div>
 
               <div className="px-4 sm:px-6">
-                <Tabs tabs={TABS.map((t) => t.id === 'comments' ? { ...t, count: comments.length } : t)} value={tab} onChange={setTab} className="border-b border-line pb-1" />
+                <Tabs tabs={TABS.filter((t) => timeAllowed || t.id !== 'time').map((t) => t.id === 'comments' ? { ...t, count: comments.length } : t)} value={tab} onChange={setTab} className="border-b border-line pb-1" />
               </div>
 
               <div className="flex-1 px-4 py-4 sm:px-6">
@@ -284,47 +286,50 @@ export function TaskModal() {
                       />
                     </div>
 
-                    {checklists.length > 0 && (
-                      <div>
-                        <div className="mb-2 flex items-center justify-between">
-                          <p className="label">Checklists</p>
-                          <span className="text-2xs tabular-nums text-faint">{checklistDone}/{checklistTotal}</span>
-                        </div>
-                        <Progress value={checklistTotal ? (checklistDone / checklistTotal) * 100 : 0} className="mb-3" color="#22c55e" />
-                        {checklists.map((checklist) => (
-                          <div key={checklist.id} className="mb-3">
-                            <p className="mb-1 text-xs font-medium text-muted">{checklist.title}</p>
-                            <div className="space-y-0.5">
-                              {checklist.items.map((item) => (
-                                <div key={item.id} className="group flex items-center gap-2 rounded-md px-1 py-1 hover:bg-elevated">
-                                  <Checkbox
-                                    checked={item.resolved}
-                                    onChange={async (v) => { await api.checklists.toggle(task.id, item.id, v); invalidate('task'); }}
-                                  />
-                                  <span className={cn('flex-1 text-[13px]', item.resolved && 'text-faint line-through')}>{item.content}</span>
-                                </div>
-                              ))}
-                            </div>
+                    <div>
+                      <div className="mb-2 flex items-center justify-between">
+                        <p className="label">Checklists</p>
+                        <span className="text-2xs tabular-nums text-faint">{checklistDone}/{checklistTotal}</span>
+                      </div>
+                      <Progress value={checklistTotal ? (checklistDone / checklistTotal) * 100 : 0} className="mb-3" color="#22c55e" />
+                      {checklists.map((checklist) => (
+                        <div key={checklist.id} className="mb-3">
+                          <p className="mb-1 text-xs font-medium text-muted">{checklist.title}</p>
+                          <div className="space-y-0.5">
+                            {checklist.items.map((item) => (
+                              <div key={item.id} className="group flex items-center gap-2 rounded-md px-1 py-1 hover:bg-elevated">
+                                <Checkbox
+                                  checked={item.resolved}
+                                  onChange={async (v) => { await api.checklists.toggle(task.id, item.id, v); invalidate('task'); }}
+                                />
+                                <span className={cn('flex-1 text-[13px]', item.resolved && 'text-faint line-through')}>{item.content}</span>
+                              </div>
+                            ))}
                           </div>
-                        ))}
-                        <div className="flex items-center gap-1.5">
-                          <Plus size={12} className="text-faint" />
-                          <input
-                            value={checklistInput}
-                            onChange={(e) => setChecklistInput(e.target.value)}
-                            onKeyDown={async (e) => {
-                              if (e.key === 'Enter' && checklistInput.trim()) {
+                        </div>
+                      ))}
+                      <div className="flex items-center gap-1.5">
+                        <Plus size={12} className="text-faint" />
+                        <input
+                          aria-label="Add checklist item"
+                          value={checklistInput}
+                          onChange={(e) => setChecklistInput(e.target.value)}
+                          onKeyDown={async (e) => {
+                            if (e.key === 'Enter' && checklistInput.trim()) {
+                              try {
                                 await api.checklists.add(task.id, checklistInput.trim());
                                 setChecklistInput('');
-                                invalidate('task');
+                                invalidate('task', 'tasks');
+                              } catch (error) {
+                                setActionError(error instanceof Error ? error.message : 'Could not add checklist item');
                               }
-                            }}
-                            placeholder="Add checklist item…"
-                            className="flex-1 bg-transparent py-1 text-xs outline-none placeholder:text-faint"
-                          />
-                        </div>
+                            }
+                          }}
+                          placeholder="Add checklist item…"
+                          className="flex-1 bg-transparent py-1 text-xs outline-none placeholder:text-faint"
+                        />
                       </div>
-                    )}
+                    </div>
 
                     <div>
                       <p className="label mb-2">Subtasks <span className="text-faint">({task.subtasks?.length ?? 0})</span></p>
@@ -499,7 +504,7 @@ export function TaskModal() {
                   </div>
                 )}
 
-                {tab === 'time' && (
+                {timeAllowed && tab === 'time' && (
                   <div className="space-y-3">
                     <div className="flex items-center justify-between rounded-xl border border-line p-3">
                       <div>
@@ -654,10 +659,8 @@ export function TaskModal() {
                   <button className="flex w-full items-center gap-2 rounded-md px-1 py-1 text-left text-muted hover:bg-elevated hover:text-ink">
                     <ExternalLink size={12} /> External URL
                   </button>
-                  <button className="flex w-full items-center gap-2 rounded-md px-1 py-1 text-left text-muted hover:bg-elevated hover:text-ink">
-                    <Repeat size={12} /> Recurring: weekly
-                  </button>
                 </div>
+                {!isDemo() && <RecurrenceEditor key={task.id} taskId={task.id} openTask={openTask} onChange={() => invalidate('tasks', 'dashboard', 'team-workload')} />}
 
                 <div className="rounded-lg border border-line bg-surface p-2 text-2xs text-faint">
                   <p className="flex items-center gap-1 text-muted"><Activity size={10} /> Activity</p>

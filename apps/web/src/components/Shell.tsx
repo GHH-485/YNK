@@ -50,12 +50,12 @@ export function Shell() {
         <Topbar />
         <main className="min-h-0 flex-1 overflow-hidden">
           {isPending || (location.pathname === '/admin' && accountPending) ? <p className="p-4 text-sm text-muted">Loading access…</p> :
-            companyPageAllowed(location.pathname, workspace?.role, me?.isServerAdmin) ? <Outlet /> :
+            companyPageAllowed(location.pathname, workspace?.role, me?.isServerAdmin, workspace?.features, workspace?.roleKey) ? <Outlet /> :
               <p role="status" className="p-4 text-sm">Your role does not have access to this page.</p>}
         </main>
       </div>
-      <TaskModal />
-      {isStaff(workspace?.role) && <TaskTray />}
+      {workspace?.features?.tasks !== false && <TaskModal />}
+      {isStaff(workspace?.role) && workspace?.features?.tasks !== false && <TaskTray timeAllowed={workspace?.features?.time !== false} />}
       <CommandPalette />
     </div>
   );

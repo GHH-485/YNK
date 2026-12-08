@@ -166,12 +166,13 @@ export function Sidebar() {
       { to: '/docs', icon: FileText, label: 'Docs & Wiki' },
       { to: '/chat', icon: MessageSquare, label: 'Chat' },
       { to: '/dashboard', icon: BarChart3, label: 'Dashboards' },
+      { to: '/teams', icon: Users, label: 'Teams Hub' },
       { to: '/whiteboard', icon: SquareKanban, label: 'Whiteboards' },
       { to: '/goals', icon: Target, label: 'Goals & OKRs' },
       { to: '/time', icon: Timer, label: 'Time tracking' },
       { to: '/ai', icon: Brain, label: 'YNK Brain' },
-    ].filter((item) => companyPageAllowed(item.to, workspace?.role)),
-    [workspace?.role],
+    ].filter((item) => companyPageAllowed(item.to, workspace?.role, false, workspace?.features, workspace?.roleKey)),
+    [workspace?.role, workspace?.features, workspace?.roleKey],
   );
 
   if (collapsed) {

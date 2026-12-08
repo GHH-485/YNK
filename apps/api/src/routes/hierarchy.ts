@@ -30,7 +30,8 @@ export default async function hierarchyRoutes(app: FastifyInstance) {
   app.get('/workspaces/current', { preHandler: [app.authenticate] }, async (req) => {
     const ws = await currentWorkspace(req.user.sub, (req.headers['x-ynk-workspace'] as string) || undefined);
     const settings = await one<any>('SELECT * FROM workspaces WHERE id=$1', [ws.id]);
-    return { ...settings, role: ws.role };
+    const access = await requireWorkspaceAccess(req.user.sub, ws.id);
+    return { ...settings, role: ws.role, roleKey: access.roleKey, features: access.features };
   });
 
   app.patch('/workspaces/:workspaceId', { preHandler: [app.authenticate] }, async (req) => {
@@ -61,7 +62,7 @@ export default async function hierarchyRoutes(app: FastifyInstance) {
   // ── Sidebar tree (spaces → folders → lists + counts) ──────────────────────
   app.get('/workspaces/:workspaceId/tree', { preHandler: [app.authenticate] }, async (req) => {
     const { workspaceId } = req.params as { workspaceId: string };
-    const { role } = await requireWorkspaceAccess(req.user.sub, workspaceId, 'view');
+    const { role, features } = await requireWorkspaceAccess(req.user.sub, workspaceId, 'view');
     const spaces = await q<any>(
       `SELECT s.*, sm.perm AS space_perm,
               (SELECT count(*) FROM lists l WHERE l.space_id=s.id AND l.deleted_at IS NULL) AS list_count
@@ -96,12 +97,12 @@ export default async function hierarchyRoutes(app: FastifyInstance) {
        ORDER BY l.position, l.name`,
       [workspaceId, req.user.sub],
     );
-    const docs = role === 'guest' ? [] : await q(
+    const docs = role === 'guest' || features.docs === false ? [] : await q(
       `SELECT id, parent_doc_id, title, icon, verified, is_wiki, updated_at
        FROM docs WHERE workspace_id=$1 AND deleted_at IS NULL AND (space_id IS NULL OR space_id=ANY($2::uuid[])) ORDER BY title`,
       [workspaceId, spaces.map((space) => space.id)],
     );
-    const channels = role === 'guest' ? [] : await q(
+    const channels = role === 'guest' || features.chat === false ? [] : await q(
       `SELECT c.id, c.name, c.kind, c.is_private, c.space_id
        FROM channels c
        WHERE c.workspace_id=$1 AND ((NOT c.is_private AND c.kind NOT IN ('dm','group_dm')) OR EXISTS (
@@ -437,7 +438,9 @@ export default async function hierarchyRoutes(app: FastifyInstance) {
     const { role } = await requireWorkspaceAccess(req.user.sub, workspaceId, 'edit');
     return q(
       `SELECT u.id, u.name, u.email, u.avatar_url, u.title, m.role, m.status, m.title AS member_title,
-              m.capacity_hours_day, m.points_per_sprint, m.joined_at, m.custom_role_id
+              m.capacity_hours_day, m.points_per_sprint, m.joined_at, m.custom_role_id,
+              (SELECT r.id FROM custom_roles r WHERE r.workspace_id=m.workspace_id
+                AND (r.id=m.custom_role_id OR (m.custom_role_id IS NULL AND r.builtin_key=m.role::text))) AS assigned_role_id
        FROM workspace_members m JOIN users u ON u.id=m.user_id
        WHERE m.workspace_id=$1 AND u.deleted_at IS NULL AND (m.status='active' OR $2::boolean)
        ORDER BY CASE m.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, u.name`,
@@ -465,25 +468,28 @@ export default async function hierarchyRoutes(app: FastifyInstance) {
       'SELECT role FROM workspace_members WHERE workspace_id=$1 AND user_id=$2', [workspaceId, userId],
     );
     if (!target) throw notFound('Member not found');
-    if (userId === req.user.sub && (body.role || body.status)) throw forbidden('You cannot change your own role or status');
+    if (userId === req.user.sub && (body.role || body.status || body.customRoleId !== undefined)) throw forbidden('You cannot change your own role or status');
     // Admins must not be able to demote, suspend or edit an owner (or fellow admins' roles).
-    if (me.role !== 'owner' && (target.role === 'owner' || (target.role === 'admin' && (body.role || body.status)))) {
+    if (me.role !== 'owner' && (target.role === 'owner' || (target.role === 'admin' && (body.role || body.status || body.customRoleId !== undefined)))) {
       throw forbidden('Only a workspace owner can change an owner or an admin');
     }
     // Never leave a workspace without an active owner.
-    if (target.role === 'owner' && (body.role || body.status)) throw forbidden('The owner role and status are protected');
-    if (body.customRoleId && !await one('SELECT 1 FROM custom_roles WHERE id=$1 AND workspace_id=$2', [body.customRoleId, workspaceId])) {
-      throw badRequest('Unknown company role');
-    }
-    if (body.role && body.role !== target.role) {
+    if (target.role === 'owner' && (body.role || body.status || body.customRoleId !== undefined)) throw forbidden('The owner role and status are protected');
+    if (body.customRoleId !== undefined || body.role) {
+      const selector = body.customRoleId ?? body.role;
+      if (!selector) throw badRequest('Select a company role');
       await q(`WITH changed AS (
-          UPDATE workspace_members SET role=$1::workspace_role WHERE workspace_id=$2 AND user_id=$3 AND role=$4::workspace_role RETURNING user_id
+          UPDATE workspace_members m SET role=(CASE WHEN r.builtin_key IN ('admin','manager','guest') THEN r.builtin_key ELSE 'member' END)::workspace_role,
+            custom_role_id=r.id FROM custom_roles r
+          WHERE m.workspace_id=$2 AND m.user_id=$3 AND m.role=$4::workspace_role AND r.workspace_id=m.workspace_id
+            AND (r.id::text=$1 OR r.builtin_key=$1) RETURNING m.user_id,r.name
         ) INSERT INTO audit_logs (workspace_id, actor_id, action, entity_type, entity_id, before, after)
-          SELECT $2,$5,'member.role_changed','member',user_id::text,jsonb_build_object('role',$4::workspace_role::text),jsonb_build_object('role',$1::workspace_role::text)
-          FROM changed`, [body.role, workspaceId, userId, target.role, req.user.sub]);
+          SELECT $2,$5,'member.role_changed','member',user_id::text,jsonb_build_object('role',$4::workspace_role::text),jsonb_build_object('role',name)
+          FROM changed RETURNING id`, [selector, workspaceId, userId, target.role, req.user.sub]).then(rows => {
+        if (!rows.length) throw badRequest('Select an existing company role');
+      });
     }
     if (body.status) await q('UPDATE workspace_members SET status=$1 WHERE workspace_id=$2 AND user_id=$3', [body.status, workspaceId, userId]);
-    if (body.customRoleId !== undefined) await q('UPDATE workspace_members SET custom_role_id=$1 WHERE workspace_id=$2 AND user_id=$3', [body.customRoleId, workspaceId, userId]);
     if (body.capacityHoursDay !== undefined) await q('UPDATE workspace_members SET capacity_hours_day=$1 WHERE workspace_id=$2 AND user_id=$3', [body.capacityHoursDay, workspaceId, userId]);
     if (body.pointsPerSprint !== undefined) await q('UPDATE workspace_members SET points_per_sprint=$1 WHERE workspace_id=$2 AND user_id=$3', [body.pointsPerSprint, workspaceId, userId]);
     if (body.title !== undefined) await q('UPDATE workspace_members SET title=$1 WHERE workspace_id=$2 AND user_id=$3', [body.title, workspaceId, userId]);
@@ -497,7 +503,7 @@ export default async function hierarchyRoutes(app: FastifyInstance) {
   app.post('/members/invite', { preHandler: [app.authenticate] }, async (req) => {
     const body = parse(
       z.object({
-        workspaceId: z.string().uuid(), email: z.string().trim().email(), role: z.enum(['admin', 'manager', 'member', 'guest']),
+        workspaceId: z.string().uuid(), email: z.string().trim().email(), role: z.string().min(1),
         name: z.string().optional(),
       }),
       req.body,
@@ -507,12 +513,13 @@ export default async function hierarchyRoutes(app: FastifyInstance) {
     const existing = await one<any>('SELECT id FROM users WHERE email=$1 AND deleted_at IS NULL', [body.email.toLowerCase()]);
     if (!existing) throw badRequest('No YNK account with that email yet. Ask them to register first.');
     const invited = await one(
-      `INSERT INTO workspace_members (workspace_id, user_id, role, status)
-       VALUES ($1,$2,$3,'invited')
+      `INSERT INTO workspace_members (workspace_id, user_id, role, status, custom_role_id)
+       SELECT $1,$2,(CASE WHEN r.builtin_key IN ('admin','manager','guest') THEN r.builtin_key ELSE 'member' END)::workspace_role,'invited',r.id
+       FROM custom_roles r WHERE r.workspace_id=$1 AND (r.id::text=$3 OR r.builtin_key=$3)
        ON CONFLICT (workspace_id, user_id) DO NOTHING RETURNING user_id`,
       [body.workspaceId, existing.id, body.role],
     );
-    if (!invited) throw badRequest('This user already has a membership or invitation');
+    if (!invited) throw badRequest('Choose an existing role and a user without a membership or invitation');
     await q(`INSERT INTO audit_logs (workspace_id, actor_id, action, entity_type, entity_id, after)
       VALUES ($1,$2,'member.invited','member',$3,jsonb_build_object('role',$4::text))`,
     [body.workspaceId, req.user.sub, existing.id, body.role]);
@@ -583,23 +590,69 @@ export default async function hierarchyRoutes(app: FastifyInstance) {
 
   app.get('/custom-roles', { preHandler: [app.authenticate] }, async (req) => {
     const { workspaceId } = req.query as { workspaceId: string };
-    await requireWorkspaceAccess(req.user.sub, workspaceId, 'view');
+    await requireWorkspaceAccess(req.user.sub, workspaceId, 'full');
     return q('SELECT * FROM custom_roles WHERE workspace_id=$1 ORDER BY name', [workspaceId]);
   });
+
+  const featureFlags = z.object({
+    tasks: z.boolean().optional(), docs: z.boolean().optional(), chat: z.boolean().optional(),
+    whiteboard: z.boolean().optional(), goals: z.boolean().optional(), time: z.boolean().optional(),
+    ai: z.boolean().optional(), dashboard: z.boolean().optional(),
+  }).strict();
 
   app.post('/custom-roles', { preHandler: [app.authenticate] }, async (req) => {
     const body = parse(
       z.object({
-        workspaceId: z.string().uuid(), name: z.string().min(1),
-        description: z.string().optional(), permissions: z.record(z.any()).optional(),
+        workspaceId: z.string().uuid(), name: z.string().trim().min(1).max(80),
+        description: z.string().optional(), features: featureFlags.optional(),
       }),
       req.body,
     );
     await requireWorkspaceAccess(req.user.sub, body.workspaceId, 'full');
-    return one(
+    const role = await one(
       `INSERT INTO custom_roles (workspace_id, name, description, permissions)
-       VALUES ($1,$2,$3,$4) RETURNING *`,
-      [body.workspaceId, body.name, body.description ?? null, JSON.stringify(body.permissions ?? {})],
+       VALUES ($1,$2,$3,$4) ON CONFLICT (workspace_id,name) DO NOTHING RETURNING *`,
+      [body.workspaceId, body.name, body.description ?? null, JSON.stringify({ features: body.features ?? {} })],
     );
+    if (!role) throw badRequest('A role with this name already exists');
+    return role;
+  });
+
+  app.patch('/custom-roles/:id', { preHandler: [app.authenticate] }, async (req) => {
+    const id = uuidParam((req.params as any).id);
+    const body = parse(z.object({ workspaceId: z.string().uuid(), features: featureFlags }), req.body);
+    await requireWorkspaceAccess(req.user.sub, body.workspaceId, 'full');
+    const role = await one(
+      `UPDATE custom_roles SET permissions=jsonb_set(permissions,'{features}',$3::jsonb)
+       WHERE workspace_id=$1 AND id=$2 RETURNING *`, [body.workspaceId, id, JSON.stringify(body.features)],
+    );
+    if (!role) throw notFound('Role not found');
+    return role;
+  });
+
+  app.delete('/custom-roles/:id', { preHandler: [app.authenticate] }, async (req) => {
+    const id = uuidParam((req.params as any).id);
+    const body = parse(z.object({ workspaceId: z.string().uuid(), reassignTo: z.string().uuid() }), req.body);
+    const actor = await requireWorkspaceAccess(req.user.sub, body.workspaceId, 'full');
+    if (id === body.reassignTo) throw badRequest('Select a different replacement role');
+    return tx(async (client) => {
+      const { rows } = await client.query(
+        'SELECT id,builtin_key FROM custom_roles WHERE workspace_id=$1 AND id=ANY($2::uuid[]) ORDER BY id FOR UPDATE',
+        [body.workspaceId, [id, body.reassignTo]],
+      );
+      const source = rows.find((role) => role.id === id);
+      const target = rows.find((role) => role.id === body.reassignTo);
+      if (!source || !target) throw notFound('Role or replacement not found');
+      if (source.builtin_key === 'admin' && actor.role !== 'owner') throw forbidden('Only the workspace owner can delete Company Admin');
+      const replacement = ['admin', 'manager', 'guest'].includes(target.builtin_key) ? target.builtin_key : 'member';
+      const updated = await client.query(
+        `UPDATE workspace_members SET custom_role_id=$3, role=$4::workspace_role
+         WHERE workspace_id=$1 AND role<>'owner' AND
+           (custom_role_id=$2 OR (custom_role_id IS NULL AND role::text=$5))`,
+        [body.workspaceId, id, target.id, replacement, source.builtin_key],
+      );
+      await client.query('DELETE FROM custom_roles WHERE id=$1 AND workspace_id=$2', [id, body.workspaceId]);
+      return { reassigned: updated.rowCount };
+    });
   });
 }

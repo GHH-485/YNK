@@ -11,6 +11,7 @@ export interface User {
   color?: string;
   capacity_hours_day?: number;
   role?: string;
+  assigned_role_id?: string | null;
   status?: 'active' | 'invited' | 'suspended';
 }
 

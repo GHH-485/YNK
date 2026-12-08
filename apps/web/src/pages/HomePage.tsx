@@ -101,8 +101,8 @@ export function HomePage() {
             </p>
           </div>
           <div className="flex items-center gap-2">
-            {manager && <Button variant="outline" onClick={() => navigate('/dashboard')}><TrendingUp size={13} /> Team dashboard</Button>}
-            {manager && <Button variant="primary" disabled={!tree} onClick={() => navigate(firstList
+            {manager && workspace?.features?.dashboard !== false && <Button variant="outline" onClick={() => navigate('/dashboard')}><TrendingUp size={13} /> Team dashboard</Button>}
+            {manager && workspace?.features?.tasks !== false && <Button variant="primary" disabled={!tree} onClick={() => navigate(firstList
               ? `/list/${firstList.id}?new=1`
               : firstSpace ? `/space/${firstSpace.id}?new=list` : '/settings?tab=spaces')}>
               <Plus size={13} /> New task
@@ -206,7 +206,7 @@ export function HomePage() {
               </div>
             </div>
 
-            {staff && <div className="card overflow-hidden">
+            {staff && workspace?.features?.docs !== false && <div className="card overflow-hidden">
               <div className="flex items-center justify-between border-b border-line px-3 py-2">
                 <h2 className="flex items-center gap-1.5 text-sm font-semibold"><FileText size={13} /> Recent docs</h2>
                 <button onClick={() => navigate('/docs')} className="text-2xs text-muted hover:text-ink">All</button>
@@ -227,7 +227,7 @@ export function HomePage() {
               </div>
             </div>}
 
-            {staff && <button
+            {staff && workspace?.features?.ai !== false && <button
               onClick={() => navigate('/ai')}
               className="flex w-full items-center gap-2 rounded-xl border border-brand/30 bg-gradient-to-br from-brand/10 to-transparent p-3 text-left transition-colors hover:border-brand/50"
             >

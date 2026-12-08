@@ -1,6 +1,7 @@
 import { one, q } from '../db';
 import { logActivity, notify } from './activity';
 import { chat, getAiConfig } from '../services/ai';
+import { requireTaskAccess } from './permissions';
 
 export interface AutomationAction {
   type: string;
@@ -189,7 +190,15 @@ async function applyAction(action: AutomationAction, ctx: TriggerContext): Promi
       return { commented: true };
     }
     case 'notify': {
-      const userIds = action.user_id ? [String(action.user_id)] : task.assignees?.map((a: any) => a.userId) ?? [];
+      const recipients: string[] = action.user_id ? [String(action.user_id)] : task.assignees?.map((a: any) => a.userId ?? a.user_id) ?? [];
+      const visible = await Promise.all(recipients.map(async (userId) => {
+        try { await requireTaskAccess(userId, taskId, 'view'); return userId; }
+        catch (error) {
+          if ([403, 404].includes((error as { statusCode?: number }).statusCode ?? 0)) return null;
+          throw error;
+        }
+      }));
+      const userIds = visible.filter((userId): userId is string => Boolean(userId));
       await notify({
         workspaceId, userIds, kind: 'automation',
         title: String(value ?? `Automation update on ${task.title}`),

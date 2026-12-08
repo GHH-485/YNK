@@ -8,6 +8,7 @@ import swaggerUi from '@fastify/swagger-ui';
 import { allowedOrigins, env, isProd } from './env';
 import './types';
 import { HttpError } from './lib/http';
+import { featureForRoute, workspaceFeatureContext } from './lib/permissions';
 import { assertSessionActive, sha256, verifyAccess } from './lib/auth';
 import { one, q, healthy } from './db';
 import { bootstrapSystem } from './bootstrap';
@@ -150,6 +151,11 @@ async function main() {
     },
   }));
 
+  app.addHook('onRequest', (req, _reply, done) => {
+    const feature = featureForRoute(req.routeOptions.url ?? '');
+    if (feature) workspaceFeatureContext.run(feature, done);
+    else done();
+  });
   await app.register(authRoutes, { prefix: '/api' });
   await app.register(hierarchyRoutes, { prefix: '/api' });
   await app.register(taskRoutes, { prefix: '/api' });

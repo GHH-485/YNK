@@ -12,7 +12,7 @@ import { Avatar, Drawer, IconButton, Menu, MenuItem, MenuLabel, Tooltip } from '
 
 const CRUMB_LABELS: Record<string, string> = {
   everything: 'Everything', list: 'List', space: 'Space', folder: 'Folder',
-  docs: 'Docs', chat: 'Chat', dashboard: 'Dashboards', whiteboard: 'Whiteboards',
+  docs: 'Docs', chat: 'Chat', dashboard: 'Dashboards', teams: 'Teams Hub', whiteboard: 'Whiteboards',
   goals: 'Goals', time: 'Time tracking', ai: 'YNK Brain', settings: 'Settings', admin: 'Server admin',
 };
 
@@ -23,6 +23,8 @@ export function Topbar() {
   const { data: me } = useMe();
   const { data: workspace } = useWorkspace();
   const staff = isStaff(workspace?.role);
+  const timeAllowed = staff && workspace?.features?.time !== false;
+  const aiAllowed = staff && workspace?.features?.ai !== false;
   const { data: notifications = [] } = useNotifications();
   const toggleSidebar = useApp((s) => s.toggleSidebar);
   const setMobileOpen = useApp((s) => s.setSidebarMobileOpen);
@@ -45,11 +47,11 @@ export function Topbar() {
     : CRUMB_LABELS[segments[0] ?? ''] ?? 'Home';
 
   useEffect(() => {
-    if (!staff) return;
+    if (!timeAllowed) return;
     let alive = true;
     api.time.active().then((t) => alive && setTimer(t)).catch(() => undefined);
     return () => { alive = false; };
-  }, [staff]);
+  }, [timeAllowed]);
 
   useEffect(() => {
     if (!timer) return;
@@ -82,7 +84,7 @@ export function Topbar() {
 
       <div className="flex-1" />
 
-      {timer && (
+      {timer && timeAllowed && (
         <button
           onClick={stopTimer}
           className="flex h-7 items-center gap-1.5 rounded-full border border-success/30 bg-success/10 pl-1 pr-2 text-2xs font-medium text-success transition-colors hover:bg-success/20"
@@ -114,7 +116,7 @@ export function Topbar() {
         </span>
       </Tooltip>
 
-      {staff && <IconButton icon={Sparkles} label="Ask YNK AI" className="hidden sm:inline-flex" onClick={() => navigate('/ai')} />}
+      {aiAllowed && <IconButton icon={Sparkles} label="Ask YNK AI" className="hidden sm:inline-flex" onClick={() => navigate('/ai')} />}
 
       <button
         onClick={() => setNotifOpen(true)}
@@ -146,12 +148,13 @@ export function Topbar() {
         </div>
         <div className="divider my-1" />
         {staff && <>
-          <MenuItem icon={Sparkles} onClick={() => navigate('/ai')}>YNK Brain</MenuItem>
-          <MenuItem icon={Timer} onClick={() => navigate('/time')}>Timesheets</MenuItem>
+          {aiAllowed && <MenuItem icon={Sparkles} onClick={() => navigate('/ai')}>YNK Brain</MenuItem>}
+          {timeAllowed && <MenuItem icon={Timer} onClick={() => navigate('/time')}>Timesheets</MenuItem>}
         </>}
         <MenuItem icon={Check} onClick={() => navigate('/settings')}>Preferences</MenuItem>
         <div className="divider my-1" />
-        <MenuItem icon={Play} onClick={() => navigate('/login')}>Switch account</MenuItem>
+        <MenuItem icon={Play} onClick={async () => { await api.logout(); window.location.replace('/login'); }}>Switch account</MenuItem>
+        <MenuItem icon={Square} onClick={async () => { await api.logout(); window.location.replace('/login'); }}>Sign out</MenuItem>
       </Menu>
 
       <Drawer open={notifOpen} onClose={() => setNotifOpen(false)} width="w-[400px]">
