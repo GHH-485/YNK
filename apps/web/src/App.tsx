@@ -68,6 +68,7 @@ export default function App() {
       <Route path="/login" element={<LoginPage />} />
       <Route path="/companies" element={needsLogin ? <Navigate to="/login" replace /> : isDemo() ? <Navigate to="/" replace /> : <CompaniesPage />} />
       <Route path="/platform" element={needsLogin ? <Navigate to="/login" replace /> : <PlatformCompaniesPage />} />
+      <Route path="/superadmin" element={needsLogin || isDemo() ? <LoginPage superadmin /> : <PlatformCompaniesPage superadmin />} />
       <Route
         element={
           needsLogin && !isDemo()

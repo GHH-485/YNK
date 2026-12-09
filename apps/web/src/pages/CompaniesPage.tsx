@@ -32,9 +32,9 @@ export function CompaniesPage() {
     <main className="h-full overflow-y-auto px-4 py-8">
       <div className="mx-auto max-w-lg space-y-5">
         <header className="flex flex-wrap items-center justify-between gap-2">
-          <h1 className="text-xl font-semibold">Companies</h1>
+          <h1 className="text-xl font-semibold">{me?.name ? `Welcome, ${me.name.trim().split(/\s+/)[0]}` : 'Companies'}</h1>
           <div className="flex items-center gap-3 text-xs">
-            {me?.isServerAdmin && <Link to="/platform">Platform admin</Link>}
+            {me?.isServerAdmin && <Link to="/superadmin">Platform admin</Link>}
             <Button onClick={async () => { await api.logout(); window.location.assign('/login'); }}>Sign out</Button>
           </div>
         </header>

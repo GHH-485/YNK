@@ -1,12 +1,12 @@
 ﻿import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { companies } from '../lib/api';
-import { roleLabel } from '../lib/access';
+import { api, companies } from '../lib/api';
+import { featureLabels, roleLabel } from '../lib/access';
 import { useMe } from '../lib/queries';
 import { Button } from '../components/ui';
 
-export function PlatformCompaniesPage() {
+export function PlatformCompaniesPage({ superadmin = false }: { superadmin?: boolean }) {
   const { data: me, isPending } = useMe();
   const enabled = me?.isServerAdmin === true;
   const [id, setId] = useState('');
@@ -15,15 +15,18 @@ export function PlatformCompaniesPage() {
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const list = useQuery({ queryKey: ['platform-companies'], queryFn: companies.platformList, enabled });
-  const overview = useQuery({ queryKey: ['platform-overview'], queryFn: companies.platformOverview, enabled });
+  const overview = useQuery({ queryKey: ['platform-overview'], queryFn: companies.platformOverview, enabled, refetchInterval: 60_000 });
   const company = useQuery({ queryKey: ['platform-company', id], queryFn: () => companies.platformCompany(id), enabled: enabled && Boolean(id) });
   const services = overview.data?.services;
   const health = services && { API: services.api, PostgreSQL: services.postgres, Storage: services.minio.ok, Ollama: services.ollama.ok };
 
   return <main className="h-full overflow-y-auto px-4 py-8">
     <div className="mx-auto max-w-5xl space-y-4">
-      <Link className="text-sm text-brand" to="/companies">Companies</Link>
-      <h1 className="text-xl font-semibold">Developer console</h1>
+      <nav className="flex flex-wrap items-center justify-between gap-2">
+        <Link className="text-sm text-brand" to="/companies">Companies</Link>
+        {superadmin && <Button onClick={async () => { await api.logout(); window.location.replace('/superadmin'); }}>Sign out</Button>}
+      </nav>
+      <h1 className="text-xl font-semibold">{superadmin ? 'Platform Super Admin' : 'Developer console'}</h1>
       {isPending ? <p>Loading account…</p> : !enabled ? <p>Developer access required.</p> : <>
         {overview.isError && <p role="alert">Could not load platform health.</p>}
         {overview.data && <section className="grid grid-cols-1 gap-3 sm:grid-cols-3" aria-label="Platform totals">
@@ -33,6 +36,13 @@ export function PlatformCompaniesPage() {
         {health && <section className="card p-4"><h2 className="font-semibold">Service health</h2>
           <ul className="mt-2 grid grid-cols-1 gap-2 text-sm sm:grid-cols-2">{Object.entries(health).map(([name, ok]) =>
             <li key={name}>{name} <span className={ok ? 'text-brand' : 'text-amber-500'}>{ok ? 'Healthy' : 'Unavailable'}</span></li>)}</ul>
+        </section>}
+        {overview.data && <section className="card space-y-2 p-4">
+          <h2 className="font-semibold">Platform capabilities</h2>
+          <p className="text-sm text-muted">API build {overview.data.platform.build ?? 'Unknown'} · Uptime {Math.floor(overview.data.platform.uptimeSeconds / 60)} min</p>
+          <p className="text-sm">Active workspace role definitions {overview.data.platform.workspaceRoles}</p>
+          <p className="text-sm">Workspace features {overview.data.platform.features.map((key) => featureLabels[key]).join(', ')}</p>
+          <Button onClick={() => void overview.refetch()} disabled={overview.isFetching}>Refresh status</Button>
         </section>}
         <form className="card space-y-3 p-4" onSubmit={async (event) => {
           event.preventDefault();
@@ -50,6 +60,7 @@ export function PlatformCompaniesPage() {
           } finally { setBusy(false); }
         }}>
           <h2 className="font-semibold">Inspect and manage a company</h2>
+          {list.data?.length === 0 && <p className="text-sm text-muted">No companies yet. <Link className="text-brand" to="/companies">Create a company</Link></p>}
           {list.isError && <p role="alert">Could not load companies.</p>}
           <label className="block text-sm">Company
             <select className="input mt-1" value={id} onChange={(event) => { setId(event.target.value); setMessage(''); }} required>
@@ -78,7 +89,7 @@ export function PlatformCompaniesPage() {
           <h2 className="font-semibold">Recent platform activity</h2>
           {overview.data.recentActivity.length ? <ul className="mt-2 divide-y divide-border text-sm">
             {overview.data.recentActivity.map((entry) => <li className="flex flex-wrap justify-between gap-x-4 py-2" key={entry.id}>
-              <span>{entry.company} · {entry.actor || 'System'} · {entry.action.replace(/[_.]/g, ' ')}</span>
+              <span>{entry.company || 'Platform'} · {entry.actor || 'System'} · {entry.action.replace(/[_.]/g, ' ')}</span>
               <time className="text-muted" dateTime={entry.created_at}>{new Date(entry.created_at).toLocaleString()}</time>
             </li>)}
           </ul> : <p className="text-sm text-muted">No activity yet.</p>}

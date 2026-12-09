@@ -123,8 +123,9 @@ export const companies = {
   platformOverview: () => request<{
     database: { workspaces: number; users: number; tasks: number };
     services: { api: boolean; postgres: boolean; minio: { ok: boolean }; ollama: { ok: boolean } };
-    recentActivity: Array<{ id: string; company: string; action: string; actor: string | null; created_at: string }>;
-  }>('/admin/stats'),
+    platform: { build: string | null; uptimeSeconds: number; features: Array<keyof FeatureFlags>; workspaceRoles: number };
+    recentActivity: Array<{ id: string; company: string | null; action: string; actor: string | null; created_at: string }>;
+  }>('/superadmin'),
   platformCompany: (id: string) => request<Company & { owner_id: string; members: User[] }>(`/admin/workspaces/${id}`),
   promoteAdmin: (id: string, email: string, role: 'admin' | 'owner' = 'admin') => request<{ role: string }>(`/admin/workspaces/${id}/admins`, {
     method: 'POST', body: JSON.stringify({ email, role }),
@@ -337,7 +338,9 @@ async function refreshSession(previousToken: string | null): Promise<boolean> {
 function sessionEnded() {
   setToken(null);
   localStorage.removeItem(refreshKey);
-  if (window.location.pathname !== '/login') window.location.replace('/login?expired=1');
+  const path = window.location.pathname;
+  if (path === '/superadmin' && window.location.search !== '?expired=1') window.location.replace('/superadmin?expired=1');
+  else if (path !== '/login' && path !== '/superadmin') window.location.replace('/login?expired=1');
   return new Error('Your session expired. Sign in again to continue.');
 }
 

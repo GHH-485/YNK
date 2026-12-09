@@ -1,4 +1,4 @@
-import Fastify from 'fastify';
+import Fastify, { type FastifyRequest } from 'fastify';
 import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
 import multipart from '@fastify/multipart';
@@ -45,14 +45,19 @@ const app = Fastify({
 
 async function main() {
   await app.register(cors, {
-    origin: (origin, cb) => {
-      if (!origin) return cb(null, true);
-      if (allowedOrigins.includes(origin) || !env.NODE_ENV.startsWith('prod')) return cb(null, true);
-      if (/^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(origin)) return cb(null, true);
-      cb(new Error('Origin not allowed'), false);
+    delegator: async (req: FastifyRequest) => {
+      const origin = req.headers.origin;
+      const host = req.headers.host?.toLowerCase();
+      const sameOrigin = host && origin === `${req.protocol}://${host}`;
+      // Quick Tunnels terminate HTTPS before Caddy. Match the actual authority,
+      // so an origin on a different tunnel cannot access this one.
+      const sameTunnel = host && /^[a-z0-9-]+\.trycloudflare\.com$/.test(host)
+        && origin === `https://${host}`;
+      const allowed = !origin || sameOrigin || sameTunnel || allowedOrigins.includes(origin)
+        || !isProd || /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(origin);
+      if (!allowed) throw new HttpError(403, 'Origin not allowed', 'origin_not_allowed');
+      return { origin: true, credentials: true, exposedHeaders: ['x-ynk-request-id'] };
     },
-    credentials: true,
-    exposedHeaders: ['x-ynk-request-id'],
   });
   await app.register(helmet, { crossOriginResourcePolicy: false, contentSecurityPolicy: false });
   await app.register(rateLimit, {

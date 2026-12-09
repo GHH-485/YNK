@@ -1,14 +1,14 @@
-import { FastifyInstance } from 'fastify';
+import { FastifyInstance, FastifyRequest } from 'fastify';
 import os from 'node:os';
 import path from 'node:path';
-import { mkdir, readdir, stat, statfs, unlink } from 'node:fs/promises';
+import { mkdir, readFile, readdir, stat, statfs, unlink } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 import { one, q, scalar, tx } from '../db';
 import { env } from '../env';
 import { forbidden, notFound, parse, uuidParam } from '../lib/http';
-import { requireDeveloper as requireServerAdmin, requireWorkspaceAccess } from '../lib/permissions';
+import { requireDeveloper as requireServerAdmin, requireWorkspaceAccess, workspaceFeatures } from '../lib/permissions';
 
 const exec = promisify(execFile);
 
@@ -28,18 +28,33 @@ async function dirSize(dir: string): Promise<number> {
 }
 
 export default async function adminRoutes(app: FastifyInstance) {
-  app.get('/admin/stats', { preHandler: [app.authenticate] }, async (req) => {
+  app.route({
+    method: 'GET',
+    url: '/superadmin',
+    preHandler: [app.authenticate],
+    handler: platformStats,
+  });
+  app.get('/admin/stats', { preHandler: [app.authenticate] }, platformStats);
+
+  async function platformStats(req: FastifyRequest) {
     await requireServerAdmin(req.user.sub);
-    const [dbSize, workspaceCount, userCount, taskCount, attachmentBytes, recentActivity] = await Promise.all([
+    const [dbSize, workspaceCount, userCount, taskCount, attachmentBytes, recentActivity, roleCount, build] = await Promise.all([
       scalar<string>(`SELECT pg_size_pretty(pg_database_size(current_database()))`),
       scalar<string>('SELECT count(*)::text FROM workspaces WHERE deleted_at IS NULL'),
       scalar<string>('SELECT count(*)::text FROM users WHERE deleted_at IS NULL'),
       scalar<string>('SELECT count(*)::text FROM tasks WHERE deleted_at IS NULL'),
       scalar<string>('SELECT coalesce(sum(size_bytes),0)::text FROM attachments WHERE deleted_at IS NULL'),
-      q(`SELECT a.id, w.name AS company, a.verb AS action, u.name AS actor, a.created_at
-         FROM activity_events a JOIN workspaces w ON w.id=a.workspace_id
-         LEFT JOIN users u ON u.id=a.actor_id WHERE w.deleted_at IS NULL
-         ORDER BY a.created_at DESC, a.id DESC LIMIT 20`),
+      q(`SELECT e.id, w.name AS company, e.action, u.name AS actor, e.created_at
+         FROM (
+           SELECT 'activity:' || id AS id, workspace_id, actor_id, verb AS action, created_at FROM activity_events
+           UNION ALL
+           SELECT 'audit:' || id AS id, workspace_id, actor_id, action, created_at FROM audit_logs
+         ) e LEFT JOIN workspaces w ON w.id=e.workspace_id LEFT JOIN users u ON u.id=e.actor_id
+         WHERE e.workspace_id IS NULL OR (w.id IS NOT NULL AND w.deleted_at IS NULL)
+         ORDER BY e.created_at DESC, e.id DESC LIMIT 20`),
+      scalar<string>('SELECT count(*)::text FROM custom_roles r JOIN workspaces w ON w.id=r.workspace_id WHERE w.deleted_at IS NULL'),
+      readFile(path.join(__dirname, '../../package.json'), 'utf8')
+        .then((file) => JSON.parse(file).version as string).catch(() => null),
     ]);
 
     let disk: any = null;
@@ -84,6 +99,7 @@ export default async function adminRoutes(app: FastifyInstance) {
         node: process.version,
       },
       services: { api: true, postgres: true, ollama, minio, whisper: env.WHISPER_URL },
+      platform: { build, uptimeSeconds: Math.floor(process.uptime()), features: workspaceFeatures, workspaceRoles: Number(roleCount ?? 0) },
       database: {
         size: dbSize,
         workspaces: Number(workspaceCount ?? 0),
@@ -95,7 +111,7 @@ export default async function adminRoutes(app: FastifyInstance) {
       recentActivity,
       backups: await dirSize(env.BACKUP_DIR),
     };
-  });
+  }
 
   /** BullMQ queue health for the admin dashboard. */
   app.get('/admin/queues', { preHandler: [app.authenticate] }, async (req) => {

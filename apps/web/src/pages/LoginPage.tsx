@@ -5,7 +5,7 @@ import { api, isDemo, registerAccount } from '../lib/api';
 import { Button, Field } from '../components/ui';
 import { cn } from '../lib/utils';
 
-export function LoginPage() {
+export function LoginPage({ superadmin = false }: { superadmin?: boolean }) {
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const [email, setEmail] = useState('');
@@ -30,7 +30,7 @@ export function LoginPage() {
       await api.login(email.trim(), password, totp || undefined);
       // Re-run the bootstrap against the authenticated API instead of routing
       // into the session guard with stale auth state.
-      window.location.replace('/');
+      window.location.replace(superadmin ? '/superadmin' : '/');
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Sign in failed';
       if (/totp|2fa/i.test(message)) setNeedTotp(true);
@@ -84,7 +84,7 @@ export function LoginPage() {
             <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-brand text-sm font-black text-brand-ink">Y</span>
             <span className="text-sm font-semibold">YNK</span>
           </div>
-          <h1 className="text-xl font-semibold tracking-tight">{registering ? 'Create your account' : 'Sign in to YNK'}</h1>
+          <h1 className="text-xl font-semibold tracking-tight">{superadmin ? 'Sign in to YNK Super Admin' : registering ? 'Create your account' : 'Sign in to YNK'}</h1>
           {params.get('expired') === '1' && <p role="status" className="mt-3 rounded-lg border border-line bg-surface p-3 text-sm text-muted">Your session expired. Sign in again to continue.</p>}
 
           {isDemo() && (
@@ -152,14 +152,14 @@ export function LoginPage() {
               <ArrowRight size={13} />
             </Button>
           </form>
-          {!isDemo() && <button className="mt-3 text-xs text-brand" type="button" onClick={() => {
+          {!superadmin && !isDemo() && <button className="mt-3 text-xs text-brand" type="button" onClick={() => {
             setRegistering(!registering);
             setError(null);
             setPassword('');
             setNeedTotp(false);
           }}>{registering ? 'Back to sign in' : 'Create an account'}</button>}
 
-          <div className="mt-5 flex items-center gap-2 text-2xs text-faint">
+          {!superadmin && <><div className="mt-5 flex items-center gap-2 text-2xs text-faint">
             <div className="h-px flex-1 bg-line" />
             <span>or</span>
             <div className="h-px flex-1 bg-line" />
@@ -170,7 +170,7 @@ export function LoginPage() {
             className="mt-4 flex w-full items-center justify-center gap-1.5 rounded-lg border border-line py-2 text-xs text-muted hover:bg-elevated hover:text-ink"
           >
             Explore the demo without signing in
-          </button>
+          </button></>}
 
           <p className="mt-6 text-center text-2xs text-faint">
             Forgot your password? Ask an admin to run <code className="rounded bg-elevated px-1">node scripts/reset-password.mjs</code>.
