@@ -1,7 +1,7 @@
 import { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { one, q } from '../db';
-import { badRequest, notFound, parse, uuidParam } from '../lib/http';
+import { badRequest, forbidden, notFound, parse, uuidParam } from '../lib/http';
 import { requireScopeAccess, requireTaskAccess, requireLeadership, requireWorkspaceAccess, visibleListIds } from '../lib/permissions';
 import { logActivity } from '../lib/activity';
 
@@ -360,6 +360,21 @@ export default async function planningRoutes(app: FastifyInstance) {
   });
 
   // ── Workload / capacity ──────────────────────────────────────────────────
+  app.get('/reports/recurring-templates', { preHandler: [app.authenticate] }, async (req) => {
+    const { workspaceId, search } = parse(z.object({
+      workspaceId: z.string().uuid(), search: z.string().trim().max(120).default(''),
+    }), req.query);
+    const access = await requireLeadership(req.user.sub, workspaceId);
+    if (access.features.tasks === false) throw forbidden('Tasks are disabled for your role');
+    const lists = await visibleListIds(req.user.sub, workspaceId);
+    return q(
+      `SELECT t.id,t.title,t.custom_id,r.next_run_at FROM recurring_rules r JOIN tasks t ON t.id=r.task_id
+       WHERE t.workspace_id=$1 AND t.primary_list_id=ANY($2::uuid[]) AND t.deleted_at IS NULL AND r.active
+         AND (strpos(lower(t.title),lower($3))>0 OR strpos(lower(t.custom_id),lower($3))>0 OR $3='')
+       ORDER BY t.title,t.id LIMIT 51`, [workspaceId, lists, search],
+    );
+  });
+
   app.get('/reports/workload', { preHandler: [app.authenticate] }, async (req) => {
     const { workspaceId, spaceId, from, to } = parse(z.object({
       workspaceId: z.string().uuid(), spaceId: z.string().uuid().optional(),

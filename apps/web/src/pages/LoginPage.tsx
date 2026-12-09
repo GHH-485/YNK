@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowRight, Check, KeyRound, Loader2, Lock, Mail, ShieldCheck, Sparkles } from 'lucide-react';
 import { api, isDemo, registerAccount } from '../lib/api';
 import { Button, Field } from '../components/ui';
@@ -7,6 +7,7 @@ import { cn } from '../lib/utils';
 
 export function LoginPage() {
   const navigate = useNavigate();
+  const [params] = useSearchParams();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [totp, setTotp] = useState('');
@@ -84,6 +85,7 @@ export function LoginPage() {
             <span className="text-sm font-semibold">YNK</span>
           </div>
           <h1 className="text-xl font-semibold tracking-tight">{registering ? 'Create your account' : 'Sign in to YNK'}</h1>
+          {params.get('expired') === '1' && <p role="status" className="mt-3 rounded-lg border border-line bg-surface p-3 text-sm text-muted">Your session expired. Sign in again to continue.</p>}
 
           {isDemo() && (
             <div className="mt-4 rounded-lg border border-brand/25 bg-brand/10 p-2.5 text-2xs text-muted">

@@ -63,7 +63,7 @@ export function AiPage() {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages.length, busy]);
 
-  const localModelOffline = status?.config?.provider === 'ollama' && status?.ollama?.ok === false;
+  const localModelOffline = status?.ready === false || (status?.config?.provider === 'ollama' && status?.ollama?.ok === false);
   const ask = async (question: string) => {
     if (!question.trim() || busy || localModelOffline) return;
     const userMessage: ChatMessage = { id: `u-${Date.now()}`, role: 'user', text: question.trim(), at: Date.now() };
@@ -189,7 +189,7 @@ export function AiPage() {
             <div className="shrink-0 border-t border-line p-3">
               <div className="mx-auto max-w-2xl">
                 {localModelOffline && (
-                  <p role="status" className="mb-2 text-xs text-warning">The local AI service is unavailable. Reopen YNK Brain after the service is online.</p>
+                  <p role="status" className="mb-2 text-xs text-warning">The configured AI model is unavailable. <button className="text-brand" onClick={() => void api.ai.status().then(setStatus).catch(() => undefined)}>Check again</button></p>
                 )}
                 {messages.length <= 1 && (
                   <div className="mb-2 flex flex-wrap gap-1">

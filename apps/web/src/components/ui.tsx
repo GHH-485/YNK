@@ -206,13 +206,23 @@ export function Menu({
     const onClick = (e: MouseEvent) => {
       if (!ref.current?.contains(e.target as Node)) setOpen(false);
     };
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.stopPropagation();
+      setOpen(false);
+      ref.current?.querySelector<HTMLElement>('[data-menu-trigger] button')?.focus();
+    };
     document.addEventListener('mousedown', onClick);
-    return () => document.removeEventListener('mousedown', onClick);
+    document.addEventListener('keydown', onEscape, true);
+    return () => {
+      document.removeEventListener('mousedown', onClick);
+      document.removeEventListener('keydown', onEscape, true);
+    };
   }, [open]);
 
   return (
     <div className="relative" ref={ref}>
-      <div onClick={(e) => { e.stopPropagation(); setOpen((v) => !v); }}>{trigger}</div>
+      <div data-menu-trigger onClick={(e) => { e.stopPropagation(); setOpen((v) => !v); }}>{trigger}</div>
       {open && (
         <div
           className={cn('menu absolute top-full mt-1 animate-fade-in', align === 'right' ? 'right-0' : 'left-0')}

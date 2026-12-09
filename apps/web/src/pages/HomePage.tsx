@@ -14,10 +14,9 @@ import { useApp } from '../store/app';
 import { api, getAssignedComments } from '../lib/api';
 import { useQuery } from '@tanstack/react-query';
 import { isStaff, managesTasks } from '../lib/access';
-import { Avatar, Badge, Button, EmptyState, Progress, Stat, StatusDot, Tabs } from '../components/ui';
+import { Avatar, Badge, Button, EmptyState, Stat, StatusDot, Tabs } from '../components/ui';
 import { cn, fmtDate, fmtDuration, fmtMinutes, isOverdue, PRIORITY_META, relTime } from '../lib/utils';
 import type { Task } from '../lib/types';
-import { Sparkline } from '../components/Charts';
 
 function SortableLineUpItem({ task }: { task: Task }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: task.id });
@@ -47,6 +46,9 @@ export function HomePage() {
   const firstList = tree?.spaces.flatMap((space) => space.lists)[0];
   const firstSpace = tree?.spaces[0];
   const { data: me } = useMe();
+  const profileName = me?.name?.trim();
+  const greetingName = profileName && profileName.toLowerCase() !== 'workspace owner'
+    ? profileName : me?.email?.split('@')[0] || 'there';
   const { data: tasks = [] } = useTasks({ everything: true, includeSubtasks: false, showClosed: false });
   const openTask = useApp((s) => s.openTask);
   const [tab, setTab] = useState('today');
@@ -94,7 +96,7 @@ export function HomePage() {
               <Sun size={12} /> {new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })}
             </p>
             <h1 className="mt-0.5 text-2xl font-semibold tracking-tight">
-              Welcome, {me?.name?.trim() || me?.email?.split('@')[0] || 'there'}
+              Welcome, {greetingName}
             </h1>
             <p className="mt-0.5 text-xs text-muted">
               {overdue.length ? `${overdue.length} overdue · ` : ''}{today.length} due today · {fmtMinutes(estimateToday) || '0m'} of focus planned
@@ -115,9 +117,8 @@ export function HomePage() {
           <Stat label="Completed today" value={doneToday} accent="#22c55e" />
           <Stat label="Overdue" value={overdue.length} accent={overdue.length ? '#ef4444' : undefined} hint="Needs attention" />
           <div className="rounded-xl border border-line bg-surface p-4">
-            <p className="text-2xs font-medium uppercase tracking-wider text-faint">Focus trend</p>
+            <p className="text-2xs font-medium uppercase tracking-wider text-faint">Tracked time</p>
             <p className="mt-1 text-2xl font-semibold tracking-tight">{fmtDuration(tasks.reduce((a, t) => a + Number(t.time_tracked ?? 0), 0))}</p>
-            <Sparkline data={[4, 6, 3, 8, 7, 11, 9, 12]} height={26} />
           </div>
         </div>
 
@@ -243,9 +244,8 @@ export function HomePage() {
 
         <div className="mt-4 grid gap-2.5 sm:grid-cols-3">
           <div className="card p-3">
-            <p className="text-2xs uppercase tracking-wider text-faint">This week</p>
+            <p className="text-2xs uppercase tracking-wider text-faint">Assigned effort</p>
             <p className="mt-1 text-sm font-semibold">{fmtMinutes(mine.reduce((a, t) => a + Number(t.time_estimate ?? 0), 0)) || '0m'} planned</p>
-            <Progress value={42} className="mt-2" />
           </div>
           <div className="card p-3">
             <p className="text-2xs uppercase tracking-wider text-faint">Recent activity</p>
@@ -253,7 +253,7 @@ export function HomePage() {
             <p className="mt-1.5 text-2xs text-faint">Across {tree?.spaces.length ?? 0} spaces</p>
           </div>
           <div className="card p-3">
-            <p className="text-2xs uppercase tracking-wider text-faint">Tracked today</p>
+            <p className="text-2xs uppercase tracking-wider text-faint">Tracked time</p>
             <p className="mt-1 text-sm font-semibold">{fmtDuration(tasks.reduce((a, t) => a + Number(t.time_tracked ?? 0), 0))}</p>
             <p className="mt-1.5 flex items-center gap-1 text-2xs text-faint"><Timer size={10} /> {doneToday} tasks closed</p>
           </div>

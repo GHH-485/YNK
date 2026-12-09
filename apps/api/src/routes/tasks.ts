@@ -97,13 +97,20 @@ export default async function taskRoutes(app: FastifyInstance) {
       [String(id)],
     );
     const canManage = canManageTasks(access.role) && atLeast(access.access, 'edit');
+    const visibleDependencies = await Promise.all((full?.dependencies ?? []).map(async (dependency: any) => {
+      try { await requireTaskAccess(req.user.sub, Number(dependency.related_task_id), 'view'); return dependency; }
+      catch (error) {
+        if ([403, 404].includes((error as { statusCode?: number }).statusCode ?? 0)) return null;
+        throw error;
+      }
+    }));
     const isParticipant = task.created_by === req.user.sub || full?.assignees?.some((a: any) => a.user_id === req.user.sub);
     const review = task.review_state ? await one<{ note: string | null }>(
       `SELECT new_value->>'note' AS note FROM activity_events WHERE workspace_id=$1
        AND entity_type='task' AND entity_id=$2 AND verb='task.reviewed' ORDER BY id DESC LIMIT 1`,
       [task.workspace_id, String(id)],
     ) : null;
-    return { ...full, fieldDefs: fields, comments, canManage, review_note: review?.note ?? null,
+    return { ...full, dependencies: visibleDependencies.filter(Boolean), fieldDefs: fields, comments, canManage, review_note: review?.note ?? null,
       canEdit: canManage || (access.role === 'member' && Boolean(isParticipant)) };
   });
 

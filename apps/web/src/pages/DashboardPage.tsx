@@ -1,11 +1,11 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   BarChart3, GripVertical, LayoutGrid, MoreHorizontal, Plus, RefreshCw, Sparkles, TrendingUp,
 } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
-import { api } from '../lib/api';
-import { useTasks } from '../lib/queries';
+import { api, currentWorkspaceId } from '../lib/api';
+import { useTasks, useWorkspace } from '../lib/queries';
 import { BarChart, DonutChart, LineChart } from '../components/Charts';
 import { Button, Menu, MenuItem, Progress, Spinner, StatusDot } from '../components/ui';
 import { cn, fmtDuration, PRIORITY_META } from '../lib/utils';
@@ -30,12 +30,22 @@ export function DashboardPage() {
   const { data, isLoading, refetch: refreshDashboard, isFetching } = useQuery({ queryKey: ['dashboard'], queryFn: () => api.dashboard() });
   const { data: tasks = [], refetch: refreshTasks } = useTasks({ everything: true, showClosed: true, limit: 2000 });
   const { data: sprints = [], refetch: refreshSprints } = useQuery({ queryKey: ['sprints'], queryFn: () => api.sprints() });
-  const [widgets, setWidgets] = useState(DEFAULT_WIDGETS.map((w) => ({ ...w })));
+  const widgets = DEFAULT_WIDGETS;
+  const { data: workspace } = useWorkspace();
+  const layoutKey = `ynk.dashboard.hidden.${currentWorkspaceId()}`;
   const [aiSummary, setAiSummary] = useState<string | null>(null);
   const [aiLoading, setAiLoading] = useState(false);
-  const [hidden, setHidden] = useState<string[]>([]);
+  const [hidden, setHidden] = useState<string[]>(() => {
+    try {
+      const value = JSON.parse(localStorage.getItem(layoutKey) ?? '[]');
+      return Array.isArray(value) ? value.filter((id) => typeof id === 'string') : [];
+    } catch { return []; }
+  });
+  useEffect(() => {
+    localStorage.setItem(layoutKey, JSON.stringify(hidden));
+  }, [layoutKey, hidden]);
 
-  const visible = widgets.filter((w) => !hidden.includes(w.id));
+  const visible = widgets.filter((w) => !hidden.includes(w.id) && (w.id !== 'ai' || workspace?.features?.ai !== false));
   const reviewQueue = tasks.filter((task) => task.status_name?.trim().toLowerCase() === 'in review' && !task.review_state);
 
   const statusData = useMemo(() => {

@@ -8,7 +8,7 @@ import {
 } from 'lucide-react';
 import { api, companies, companyAudit, isDemo } from '../lib/api';
 import { isCompanyAdmin, roleLabel, settingsTabAllowed } from '../lib/access';
-import { companyRoles } from '../lib/api';
+import { companyRoles, exportAuditCsv, fileAvailability } from '../lib/api';
 import { RoleSettings } from './RoleSettings';
 import { AutomationForm } from './AutomationForm';
 import { deleteAutomation } from '../lib/api';
@@ -57,10 +57,13 @@ const INTEGRATIONS = [
 ];
 
 export function SettingsPage() {
+  const [memberSearch, setMemberSearch] = useState('');
+  const [memberStatus, setMemberStatus] = useState('');
+  const [auditExport, setAuditExport] = useState({ busy: false, error: '' });
   const [params, setParams] = useSearchParams();
   const requestedTab = params.get('tab') ?? 'profile';
   const { data: workspace } = useWorkspace();
-  const { data: members = [], refetch: refetchMembers } = useMembers();
+  const { data: members = [], refetch: refetchMembers, isPending: membersPending, isError: membersError } = useMembers();
   const { data: me } = useMe();
   const myRole = workspace?.role;
   const manageMembers = isCompanyAdmin(myRole);
@@ -71,8 +74,12 @@ export function SettingsPage() {
     enabled: manageMembers && active === 'members' && !isDemo(),
   });
   const roleOptions = roles.data?.map((role) => ({ value: role.id, label: role.name })) ?? [];
+  const filteredMembers = members.filter((member) =>
+    (!memberStatus || member.status === memberStatus) &&
+    `${member.name} ${member.email}`.toLowerCase().includes(memberSearch.trim().toLowerCase()));
   const { data: tree } = useTree();
-  const { data: aiStatus } = useQuery({ queryKey: ['ai-status'], queryFn: () => api.ai.status(), enabled: manageMembers && active === 'ai' });
+  const { data: aiStatus } = useQuery({ queryKey: ['ai-status'], queryFn: () => api.ai.status(), enabled: manageMembers && (active === 'ai' || active === 'integrations') });
+  const storage = useQuery({ queryKey: ['file-availability'], queryFn: fileAvailability, enabled: manageMembers && active === 'integrations', retry: false });
   const { data: audit = [], isError: auditError, isPending: auditPending } = useQuery({
     queryKey: ['company-audit'], queryFn: companyAudit, enabled: manageMembers && active === 'security',
   });
@@ -241,9 +248,19 @@ export function SettingsPage() {
                   </div>
                 </div>
               )}
+              <div className="flex flex-wrap items-end gap-2">
+                <label className="min-w-0 flex-1 text-xs">Search members
+                  <input type="search" className="input mt-1 min-h-11 w-full" value={memberSearch} onChange={(event) => setMemberSearch(event.target.value)} />
+                </label>
+                <label className="text-xs">Member status
+                  <select className="input mt-1 min-h-11 w-full" value={memberStatus} onChange={(event) => setMemberStatus(event.target.value)}>
+                    <option value="">All statuses</option><option value="active">Active</option><option value="invited">Invited</option><option value="suspended">Suspended</option>
+                  </select>
+                </label>
+              </div>
               <div className="overflow-hidden rounded-xl border border-line bg-surface">
                 <table className="w-full text-xs">
-                  <thead>
+                  <thead className="sr-only md:not-sr-only">
                     <tr className="border-b border-line text-left text-2xs uppercase tracking-wider text-faint">
                       <th className="px-3 py-2 font-medium">Member</th>
                       <th className="px-3 py-2 font-medium">Role</th>
@@ -253,9 +270,9 @@ export function SettingsPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {members.map((member) => (
-                      <tr key={member.id} className="border-b border-line/50 last:border-0 hover:bg-elevated/30">
-                        <td className="px-3 py-2">
+                    {filteredMembers.map((member) => (
+                      <tr key={member.id} className="grid grid-cols-2 border-b border-line/50 last:border-0 hover:bg-elevated/30 md:table-row">
+                        <td className="col-span-2 min-w-0 break-all px-3 py-2 md:break-normal">
                           <div className="flex items-center gap-2">
                             <Avatar name={member.name} size={24} />
                             <div>
@@ -269,7 +286,7 @@ export function SettingsPage() {
                             <Badge color="#a78bfa">{roleOptions.find((role) => role.value === member.assigned_role_id)?.label ?? roleLabel(parseRole(member))}</Badge>
                           ) : (
                             <select aria-label={`Role for ${member.name}`}
-                              className="rounded-md border border-line bg-surface px-1.5 py-1 text-xs"
+                              className="min-h-11 w-full max-w-full rounded-md border border-line bg-surface px-1.5 py-1 text-xs md:min-h-0"
                               value={savingRoles[member.id] || member.assigned_role_id || ''}
                               disabled={!!savingRoles[member.id] || !roleOptions.length}
                               onChange={async (event) => {
@@ -310,6 +327,9 @@ export function SettingsPage() {
                     ))}
                   </tbody>
                 </table>
+                {membersPending ? <p className="p-4 text-sm text-muted">Loading members…</p> :
+                  membersError ? <p role="alert" className="p-4 text-sm text-danger">Could not load members. <button className="min-h-11 text-brand" onClick={() => void refetchMembers()}>Retry</button></p> :
+                  !filteredMembers.length && <p className="p-4 text-sm text-muted">{members.length ? 'No members match your search and status.' : 'No members to show. Use Invite people to add someone.'}</p>}
               </div>
               <p className="text-2xs text-faint">
                 Roles: owner, admin, member, guest, and per-space viewer/editor. API routes re-check membership on every request and socket join.
@@ -470,21 +490,23 @@ export function SettingsPage() {
             <section className="space-y-3">
               <Header title="Integrations" description="Optional connections. Nothing here is required to run YNK." />
               <div className="grid gap-2.5 sm:grid-cols-2">
-                {INTEGRATIONS.map((integration) => (
+                {INTEGRATIONS.map((integration) => {
+                  const status = integration.id === 'minio'
+                    ? (storage.isPending ? 'Checking' : storage.data?.available ? storage.data.writable ? 'Available' : 'Storage full' : 'Unavailable')
+                    : integration.id === 'ollama'
+                      ? (aiStatus ? aiStatus.ollama?.ok ? 'Reachable' : 'Offline' : 'Checking')
+                      : 'Server setup';
+                  return (
                   <div key={integration.id} className="rounded-xl border border-line bg-surface p-3">
                     <div className="flex items-center gap-2">
                       <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-elevated" style={{ color: integration.color }}><integration.icon size={14} /></span>
                       <p className="text-xs font-semibold">{integration.name}</p>
-                      <Badge color={integration.status === 'Connected' ? '#22c55e' : integration.status === 'Optional' ? '#94a3b8' : '#60a5fa'} className="ml-auto">{integration.status}</Badge>
+                      <Badge color={status === 'Available' || status === 'Reachable' ? '#22c55e' : '#94a3b8'} className="ml-auto">{status}</Badge>
                     </div>
                     <p className="mt-1.5 text-2xs leading-relaxed text-muted">{integration.description}</p>
-                    {integration.status === 'Connect' && (
-                      <Button size="sm" variant="outline" className="mt-2" onClick={() => flash(`${integration.name} credentials belong in .env (never in the browser). Add them, restart the API, then connect here.`)}>
-                        Connect
-                      </Button>
-                    )}
+                    {status === 'Server setup' && <p className="mt-2 text-xs text-muted">Configured by the server administrator.</p>}
                   </div>
-                ))}
+                );})}
               </div>
             </section>
           )}
@@ -616,7 +638,15 @@ export function SettingsPage() {
                 )}
               </div>
               <div className="rounded-xl border border-line bg-surface p-3">
-                <p className="text-xs font-medium">Audit log</p>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs font-medium">Audit log</p>
+                  {!isDemo() && <Button variant="outline" className="min-h-11" disabled={auditExport.busy} onClick={async () => {
+                    setAuditExport({ busy: true, error: '' });
+                    try { await exportAuditCsv(); setAuditExport({ busy: false, error: '' }); }
+                    catch (error) { setAuditExport({ busy: false, error: error instanceof Error ? error.message : 'Could not export audit log.' }); }
+                  }}>Export audit CSV</Button>}
+                </div>
+                {auditExport.error && <p role="alert" className="text-xs text-danger">{auditExport.error}</p>}
                 {auditPending ? <p className="mt-2 text-xs text-muted">Loading audit log…</p> :
                   auditError ? <p role="alert" className="mt-2 text-xs text-danger">Could not load the audit log.</p> :
                   !audit.length ? <p className="mt-2 text-xs text-muted">No audit events yet.</p> :

@@ -175,7 +175,7 @@ export function Sidebar() {
     [workspace?.role, workspace?.features, workspace?.roleKey],
   );
 
-  if (collapsed) {
+  if (collapsed && !mobileOpen) {
     return (
       <aside className="hidden w-[58px] shrink-0 flex-col items-center gap-1 border-r border-line bg-surface py-3 md:flex">
         <div className="mb-2 flex h-8 w-8 items-center justify-center rounded-lg bg-brand text-sm font-black text-brand-ink">Y</div>
@@ -224,7 +224,7 @@ export function Sidebar() {
             <div className="divider my-1" />
             <MenuItem icon={Plus} onClick={() => navigate('/companies')}>Switch or create company</MenuItem>
           </Menu>
-          <button className="icon-btn md:hidden" onClick={() => setMobileOpen(false)}><X size={15} /></button>
+          <button className="icon-btn md:hidden" aria-label="Close sidebar" onClick={() => setMobileOpen(false)}><X size={15} /></button>
         </div>
 
         {/* Search */}

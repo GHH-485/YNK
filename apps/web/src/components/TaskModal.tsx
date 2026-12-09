@@ -1,3 +1,4 @@
+import { TaskRelationships } from './TaskRelationships';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity, AlarmClock, ArrowUpRight, CalendarDays, CheckSquare, ChevronRight,
@@ -12,7 +13,7 @@ import type { Comment, CustomFieldDef, Status, Tag, Task, TimeEntry } from '../l
 import {
   useComments, useCreateTask, useMembers, useTask, useUpdateTask, useInvalidate, useTree, useWorkspace,
 } from '../lib/queries';
-import { api, isDemo, submitTaskReview, type ReviewDecision } from '../lib/api';
+import { api, duplicateTask, isDemo, submitTaskReview, type ReviewDecision } from '../lib/api';
 import { managesTasks } from '../lib/access';
 import { RecurrenceEditor } from './RecurrenceEditor';
 import { useApp } from '../store/app';
@@ -203,21 +204,30 @@ export function TaskModal() {
             </div>
             <div className="flex-1" />
             {savedFlash && <span className="flex items-center gap-1 text-2xs text-success"><CheckSquare size={11} /> Saved</span>}
-            <Tooltip label="Copy link"><IconButton icon={Link2} label="Copy link" onClick={() => { navigator.clipboard?.writeText(location.href); setSavedFlash(true); }} /></Tooltip>
+            <Tooltip label="Copy link"><IconButton icon={Link2} label="Copy link" onClick={async () => {
+              try { await navigator.clipboard.writeText(new URL(`/everything?task=${task.id}`, location.origin).href); setSavedFlash(true); }
+              catch { setActionError('Could not copy the task link.'); }
+            }} /></Tooltip>
             <Menu
               align="right"
               width={210}
-              trigger={<button className="icon-btn"><MoreHorizontal size={15} /></button>}
+              trigger={<button className="icon-btn" aria-label="Task actions"><MoreHorizontal size={15} /></button>}
             >
-              {canManage && <MenuItem icon={Copy} onClick={() => {
-                createTask.mutate({ listId: task.primary_list_id, title: `${task.title} (copy)` });
-                openTask(null);
+              {canManage && <MenuItem icon={Copy} onClick={async () => {
+                try {
+                  const copy = await duplicateTask(task.id);
+                  invalidate('tasks', 'tree');
+                  openTask(Number(copy.id));
+                } catch (error) {
+                  setActionError(error instanceof Error ? error.message : 'Could not duplicate this task.');
+                }
               }}>Duplicate</MenuItem>}
               <MenuItem icon={Plus} onClick={() => { useApp.getState().addToTray(task.id); openTask(null); }}>Minimize to tray</MenuItem>
               <div className="divider my-1" />
               {canManage && <MenuItem icon={Trash2} danger onClick={async () => {
                 if (!window.confirm('Delete this task?')) return;
-                await api.tasks.remove(task.id); invalidate('tasks', 'tree'); openTask(null);
+                try { await api.tasks.remove(task.id); invalidate('tasks', 'tree'); openTask(null); }
+                catch (error) { setActionError(error instanceof Error ? error.message : 'Could not delete this task.'); }
               }}>Delete task</MenuItem>}
             </Menu>
             <IconButton icon={X} label="Close" onClick={() => openTask(null)} />
@@ -359,21 +369,7 @@ export function TaskModal() {
                       </div>}
                     </div>
 
-                    {task.dependencies && task.dependencies.length > 0 && (
-                      <div>
-                        <p className="label mb-2">Dependencies</p>
-                        <div className="space-y-1">
-                          {task.dependencies.map((dep) => (
-                            <div key={dep.id} className="flex items-center gap-2 rounded-md border border-line px-2 py-1.5 text-xs">
-                              <Link2 size={12} className="text-faint" />
-                              <span className="text-muted">{dep.dep_type === 'blocking' ? 'Blocks' : dep.dep_type === 'waiting_on' ? 'Waiting on' : 'Linked'}</span>
-                              <span className="flex-1 truncate">{dep.related_title ?? `Task ${dep.related_task_id}`}</span>
-                              <span className="text-2xs text-faint">{dep.related_due ? fmtDate(dep.related_due) : ''}</span>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    )}
+                    <TaskRelationships key={task.id} task={task} canManage={canManage && !isDemo()} open={openTask} refresh={() => invalidate('task')} />
                   </div>
                 )}
 
@@ -648,18 +644,6 @@ export function TaskModal() {
 
                 <div className="divider" />
 
-                <div className="space-y-1.5 text-xs">
-                  <p className="label mb-1">Relationships</p>
-                  <button className="flex w-full items-center gap-2 rounded-md px-1 py-1 text-left text-muted hover:bg-elevated hover:text-ink">
-                    <Link2 size={12} /> Linked tasks
-                  </button>
-                  <button className="flex w-full items-center gap-2 rounded-md px-1 py-1 text-left text-muted hover:bg-elevated hover:text-ink">
-                    <FileText size={12} /> Linked docs
-                  </button>
-                  <button className="flex w-full items-center gap-2 rounded-md px-1 py-1 text-left text-muted hover:bg-elevated hover:text-ink">
-                    <ExternalLink size={12} /> External URL
-                  </button>
-                </div>
                 {!isDemo() && <RecurrenceEditor key={task.id} taskId={task.id} openTask={openTask} onChange={() => invalidate('tasks', 'dashboard', 'team-workload')} />}
 
                 <div className="rounded-lg border border-line bg-surface p-2 text-2xs text-faint">

@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import {
   Loader2, Mic, MicOff, Monitor, PhoneOff, Radio, Square, Video, VideoOff, X,
 } from 'lucide-react';
-import { api } from '../lib/api';
+import { api, fileAvailability } from '../lib/api';
 import { getSocket } from '../lib/realtime';
 import { HuddleSession, type HuddleState } from '../lib/huddle';
 import { Avatar, Badge, Button, IconButton } from './ui';
@@ -22,6 +23,7 @@ export function Huddle({ channel, onClose }: { channel: Channel; onClose: () => 
   const sessionRef = useRef<HuddleSession | null>(null);
   const localRef = useRef<HTMLVideoElement>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
+  const storage = useQuery({ queryKey: ['file-availability'], queryFn: fileAvailability, retry: false });
 
   useEffect(() => {
     const interval = setInterval(() => setSeconds((s) => s + 1), 1000);
@@ -54,6 +56,8 @@ export function Huddle({ channel, onClose }: { channel: Channel; onClose: () => 
     return () => {
       disposed = true;
       unsubscribe?.();
+      const recorder = recorderRef.current;
+      if (recorder?.state === 'recording') { recorder.onstop = null; recorder.stop(); }
       void sessionRef.current?.leave();
       sessionRef.current = null;
     };
@@ -79,15 +83,19 @@ export function Huddle({ channel, onClose }: { channel: Channel; onClose: () => 
       return;
     }
     const chunks: Blob[] = [];
-    const recorder = new MediaRecorder(stream, { mimeType: MediaRecorder.isTypeSupported('video/webm;codecs=vp9') ? 'video/webm;codecs=vp9' : 'video/webm' });
+    let recorder: MediaRecorder;
+    try { recorder = new MediaRecorder(stream); }
+    catch { setError('Recording is unavailable in this browser.'); return; }
     recorder.ondataavailable = (event) => { if (event.data.size) chunks.push(event.data); };
     recorder.onstop = async () => {
       const callId = sessionRef.current?.callId;
       if (!callId) return;
       setUploading(true);
       try {
-        const blob = new Blob(chunks, { type: 'video/webm' });
-        const attachment = await api.files.upload(blob, `syncup-${channel.name}-${Date.now()}.webm`, { type: 'call', id: callId });
+        const extension = recorder.mimeType.includes('mp4') ? 'mp4' : recorder.mimeType.includes('ogg') ? 'ogg' : 'webm';
+        const blob = new Blob(chunks, { type: recorder.mimeType });
+        if (!blob.size) throw new Error('No media was recorded.');
+        const attachment = await api.files.upload(blob, `syncup-${channel.name}-${Date.now()}.${extension}`, { type: 'call', id: callId });
         if (attachment?.id) await api.calls.recording(callId, attachment.id);
       } catch (err) {
         setError(`Recording upload failed: ${(err as Error).message}`);
@@ -101,7 +109,8 @@ export function Huddle({ channel, onClose }: { channel: Channel; onClose: () => 
   };
 
   const participants = state?.participants ?? [];
-  const status = error ? 'error' : state?.status ?? 'connecting';
+  const status = state?.status ?? (error ? 'error' : 'connecting');
+  const tracks = sessionRef.current?.localStream;
 
   return (
     <div className="absolute inset-x-3 bottom-3 z-30 overflow-hidden rounded-2xl border border-line bg-bg/95 shadow-pop backdrop-blur-md">
@@ -116,7 +125,7 @@ export function Huddle({ channel, onClose }: { channel: Channel; onClose: () => 
         {uploading && <span className="flex items-center gap-1 text-2xs text-muted"><Loader2 size={10} className="animate-spin" /> uploading</span>}
         <div className="flex-1" />
         <span className="hidden text-2xs text-faint sm:inline">P2P WebRTC · TURN fallback</span>
-        <IconButton icon={X} label="Minimise" onClick={() => void leave()} />
+        <IconButton icon={X} label="Close huddle" onClick={() => void leave()} />
       </div>
 
       {status === 'connecting' && (
@@ -144,6 +153,7 @@ export function Huddle({ channel, onClose }: { channel: Channel; onClose: () => 
 
       {status === 'live' && (
         <>
+          {(error || state?.error) && <p role="status" className="px-3 py-2 text-xs text-muted">{error ?? state?.error}</p>}
           <div className={cn('grid gap-2 p-2', participants.length > 1 ? 'sm:grid-cols-2 lg:grid-cols-3' : 'sm:grid-cols-[1fr_200px]')}>
             {participants.map((participant) => {
               const isSelf = participant.socketId === state?.selfId;
@@ -193,28 +203,36 @@ export function Huddle({ channel, onClose }: { channel: Channel; onClose: () => 
             <IconButton
               icon={state?.mic ? Mic : MicOff}
               label="Toggle mic"
+              aria-pressed={state?.mic}
+              disabled={!tracks?.getAudioTracks().length}
               onClick={() => sessionRef.current?.toggleMic()}
               className={!state?.mic ? 'text-danger' : ''}
             />
             <IconButton
               icon={state?.camera ? Video : VideoOff}
               label="Toggle camera"
+              aria-pressed={state?.camera}
+              disabled={!tracks?.getVideoTracks().length}
               onClick={() => sessionRef.current?.toggleCamera()}
               className={!state?.camera ? 'text-danger' : ''}
             />
             <IconButton
               icon={Monitor}
               label="Share screen"
+              aria-pressed={state?.screen}
+              disabled={!tracks?.getVideoTracks().length || !navigator.mediaDevices?.getDisplayMedia}
               onClick={() => void sessionRef.current?.shareScreen()}
               className={state?.screen ? 'text-brand' : ''}
             />
             <IconButton
               icon={recording ? Square : Radio}
               label="Record locally"
+              aria-pressed={recording}
+              disabled={uploading || !tracks || typeof MediaRecorder === 'undefined' || storage.data?.writable !== true}
               onClick={toggleRecord}
               className={recording ? 'text-danger' : ''}
             />
-            <Button size="sm" variant="danger" onClick={() => void leave(true)}>
+            <Button size="sm" variant="danger" onClick={() => void leave()}>
               <PhoneOff size={11} /> Leave
             </Button>
           </div>

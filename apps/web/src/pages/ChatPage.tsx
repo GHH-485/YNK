@@ -4,15 +4,16 @@ import {
   AtSign, Check, Hash, Lock, MessageSquare, Mic, MicOff, MoreHorizontal, Paperclip,
   Phone, Plus, ScreenShare, Send, Smile, Sparkles, Square, Video, VideoOff, X,
 } from 'lucide-react';
-import { api } from '../lib/api';
+import { api, reactToMessage } from '../lib/api';
 import { getSocket } from '../lib/realtime';
 import { useTree, useWorkspace } from '../lib/queries';
 import { managesTasks } from '../lib/access';
 import { useApp } from '../store/app';
-import { Avatar, Badge, Button, IconButton, Menu, MenuItem, Tooltip } from '../components/ui';
+import { Avatar, Badge, Button, EmptyState, IconButton, Menu, MenuItem, Tooltip } from '../components/ui';
 import { cn, relTime } from '../lib/utils';
 import type { Channel, Message } from '../lib/types';
 import { Huddle } from '../components/Huddle';
+import { ChannelFiles } from '../components/ChannelFiles';
 
 function groupMessages(messages: Message[]) {
   const groups: Array<{ day: string; items: Message[] }> = [];
@@ -36,6 +37,7 @@ export function ChatPage() {
   const [thread, setThread] = useState<Message | null>(null);
   const [replyText, setReplyText] = useState('');
   const [huddle, setHuddle] = useState(false);
+  const [showFiles, setShowFiles] = useState(false);
   const [picker, setPicker] = useState<Message | null>(null);
   const [sending, setSending] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -82,6 +84,19 @@ export function ChatPage() {
   };
 
   const lists = tree?.spaces.flatMap((s) => s.lists) ?? [];
+  const [channelError, setChannelError] = useState('');
+  const createChannel = async () => {
+    const name = window.prompt('Channel name (without #)')?.trim();
+    if (!name) return;
+    setChannelError('');
+    try {
+      const created = await api.createChannel({ name: name.toLowerCase().replace(/\s+/g, '-') });
+      setChannels((current) => [...current, created]);
+      navigate(`/chat/${created.id}`);
+    } catch (error) {
+      setChannelError(error instanceof Error ? error.message : 'Could not create the channel.');
+    }
+  };
 
   return (
     <div className="flex h-full">
@@ -91,13 +106,7 @@ export function ChatPage() {
           <IconButton
             icon={Plus}
             label="New channel"
-            onClick={async () => {
-              const name = window.prompt('Channel name (without #)');
-              if (!name) return;
-              const channel = await api.createChannel({ name: name.trim().toLowerCase().replace(/\s+/g, '-') });
-              setChannels((current) => [...current, channel]);
-              navigate(`/chat/${channel.id}`);
-            }}
+            onClick={createChannel}
           />
         </div>
         <div className="flex-1 overflow-y-auto px-1.5 scroll-thin">
@@ -133,16 +142,29 @@ export function ChatPage() {
       </aside>
 
       <div className="relative flex min-w-0 flex-1 flex-col">
+        <div className="flex items-center gap-2 border-b border-line p-2 md:hidden">
+          <select className="input min-h-11" aria-label="Select channel" value={channelId ?? ''} onChange={(event) => navigate(`/chat/${event.target.value}`)}>
+            {!channels.length && <option value="">No channels</option>}
+            {channels.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
+          </select>
+          <IconButton icon={Plus} className="h-11 w-11" label="Create channel" onClick={createChannel} />
+        </div>
+        {channelError && channel && <p role="alert" className="px-3 py-2 text-xs text-danger">{channelError}</p>}
         {channel ? (
           <>
             <div className="flex h-11 shrink-0 items-center gap-2 border-b border-line px-3">
               <span className="text-sm font-semibold">{channel.kind === 'channel' ? `#${channel.name}` : channel.name}</span>
               <span className="hidden truncate text-2xs text-faint sm:inline">{channel.topic}</span>
               <div className="ml-auto flex items-center gap-1">
+                <Button size="sm" variant="outline" aria-expanded={showFiles} onClick={() => setShowFiles((value) => !value)}>Files</Button>
                 <Button size="sm" variant="outline" onClick={() => setHuddle(true)}><Video size={12} /> Huddle</Button>
-                <IconButton icon={MoreHorizontal} label="Channel options" />
+                <IconButton icon={MoreHorizontal} label="Copy channel link" onClick={async () => {
+                  try { await navigator.clipboard.writeText(new URL(`/chat/${channel.id}`, location.origin).href); setChannelError(''); }
+                  catch { setChannelError('Could not copy the channel link.'); }
+                }} />
               </div>
             </div>
+            {showFiles && <div className="border-b border-line p-2"><ChannelFiles key={channel.id} channelId={channel.id} /></div>}
 
             <div className="flex-1 overflow-y-auto scroll-thin px-3 py-3">
               {groups.map((group) => (
@@ -180,19 +202,21 @@ export function ChatPage() {
                           {(message.reactions ?? []).map((reaction, i) => (
                             <span key={i} className="rounded-full border border-line bg-elevated px-1.5 py-0.5 text-2xs">{reaction.emoji} 1</span>
                           ))}
-                          <div className="flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
-                            {['👍', '🚀', '🎯'].map((emoji) => <button key={emoji} className="rounded px-1 text-2xs hover:bg-elevated">{emoji}</button>)}
+                          <div className="flex items-center gap-0.5 transition-opacity md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100">
+                            {['👍', '🚀', '🎯'].map((emoji) => <button key={emoji} aria-label={`React ${emoji}`} className="rounded px-1 text-2xs hover:bg-elevated" onClick={async () => {
+                              try { await reactToMessage(message.id, emoji); setMessages(await api.messages.list(channel.id)); }
+                              catch (error) { setChannelError(error instanceof Error ? error.message : 'Could not add reaction.'); }
+                            }}>{emoji}</button>)}
                             <button onClick={() => setThread(message)} className="flex items-center gap-0.5 rounded px-1 text-2xs text-muted hover:bg-elevated">
                               <MessageSquare size={10} /> {message.reply_count || 'reply'}
                             </button>
-                            <Menu
+                            {managesTasks(workspace?.role) && workspace?.features?.tasks !== false && <Menu
                               align="left"
                               width={200}
                               trigger={<button className="flex items-center gap-0.5 rounded px-1 text-2xs text-muted hover:bg-elevated"><Plus size={10} /> task</button>}
                             >
                               {managesTasks(workspace?.role) && <MenuItem icon={Check} onClick={() => setPicker(message)}>Convert to task…</MenuItem>}
-                              <MenuItem icon={Sparkles}>Summarise thread</MenuItem>
-                            </Menu>
+                            </Menu>}
                           </div>
                         </div>
                       </div>
@@ -216,11 +240,11 @@ export function ChatPage() {
                   className="w-full resize-none bg-transparent px-2.5 pt-2 text-[13px] outline-none placeholder:text-faint"
                 />
                 <div className="flex items-center gap-1 px-1.5 pb-1.5">
-                  <IconButton icon={Paperclip} label="Attach" className="h-6 w-6" />
-                  <IconButton icon={AtSign} label="Mention" className="h-6 w-6" />
-                  <IconButton icon={Smile} label="Emoji" className="h-6 w-6" />
-                  <IconButton icon={Mic} label="Voice note" className="h-6 w-6" />
-                  <span className="ml-auto text-2xs text-faint">/ai to draft</span>
+                  <IconButton icon={AtSign} label="Insert mention" className="h-6 w-6" onClick={() => setText((value) => value + (value && !value.endsWith(' ') ? ' @' : '@'))} />
+                  <Menu trigger={<IconButton icon={Smile} label="Insert emoji" className="h-6 w-6" />}>
+                    {['👍', '🚀', '🎯'].map((emoji) => <MenuItem key={emoji} onClick={() => setText((value) => value + emoji)}>{emoji}</MenuItem>)}
+                  </Menu>
+                  <span className="ml-auto" />
                   <Button size="sm" variant="primary" onClick={send} disabled={!text.trim()} loading={sending}>
                     <Send size={11} /> Send
                   </Button>
@@ -229,7 +253,7 @@ export function ChatPage() {
             </div>
 
             {thread && (
-              <aside className="absolute inset-y-0 right-0 z-20 flex w-[300px] flex-col border-l border-line bg-surface shadow-pop">
+              <aside className="absolute inset-y-0 right-0 z-20 flex w-[300px] max-w-full flex-col border-l border-line bg-surface shadow-pop">
                 <div className="flex h-10 items-center justify-between border-b border-line px-2.5">
                   <span className="text-xs font-semibold">Thread</span>
                   <IconButton icon={X} label="Close thread" onClick={() => setThread(null)} />
@@ -275,7 +299,9 @@ export function ChatPage() {
             {huddle && <Huddle channel={channel} onClose={() => setHuddle(false)} />}
           </>
         ) : (
-          <div className="flex flex-1 items-center justify-center text-sm text-muted">Select a channel to start chatting.</div>
+            <EmptyState icon={MessageSquare} title={channels.length ? 'Select a channel' : 'No channels yet'}
+              description={channelError || (channels.length ? 'Open a channel to join its conversation.' : 'Create a channel to start a team conversation.')}
+              action={<Button variant="primary" className="min-h-11" onClick={createChannel}>New channel</Button>} />
         )}
       </div>
 

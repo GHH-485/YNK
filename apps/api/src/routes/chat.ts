@@ -1,6 +1,6 @@
 import { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { one, q } from '../db';
+import { one, q, tx } from '../db';
 import { badRequest, notFound, parse, richTextToPlain, uuidParam } from '../lib/http';
 import { requireChannelAccess, requireScopeAccess, requireTaskAccess, requireWorkspaceAccess } from '../lib/permissions';
 import { forbidden } from '../lib/http';
@@ -263,11 +263,21 @@ export default async function chatRoutes(app: FastifyInstance) {
       if (!ch) throw notFound('Channel not found');
       await requireChannelAccess(req.user.sub, ch, 'comment');
     }
-    const call = await one<any>(
-      `INSERT INTO call_sessions (workspace_id, channel_id, started_by, participants)
-       VALUES ($1,$2,$3,$4) RETURNING *`,
-      [body.workspaceId, body.channelId ?? null, req.user.sub, JSON.stringify([{ userId: req.user.sub, joinedAt: new Date() }])],
-    );
+    const call = await tx(async (client) => {
+      if (body.channelId) {
+        await client.query('SELECT id FROM channels WHERE id=$1 AND workspace_id=$2 FOR UPDATE', [body.channelId, body.workspaceId]);
+        const { rows: [active] } = await client.query(
+          `SELECT * FROM call_sessions WHERE workspace_id=$1 AND channel_id=$2 AND ended_at IS NULL
+           ORDER BY started_at DESC LIMIT 1`, [body.workspaceId, body.channelId],
+        );
+        if (active) return active;
+      }
+      const { rows: [created] } = await client.query(
+        `INSERT INTO call_sessions (workspace_id,channel_id,started_by)
+         VALUES ($1,$2,$3) RETURNING *`, [body.workspaceId, body.channelId ?? null, req.user.sub],
+      );
+      return created;
+    });
     return {
       call,
       iceServers: [

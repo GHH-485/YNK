@@ -41,22 +41,39 @@ let workspaceId = localStorage.getItem(WORKSPACE_KEY) ?? 'ws1';
 export const isDemo = () => demoMode;
 export const currentWorkspaceId = () => workspaceId;
 
+export const reactToMessage = (id: string, emoji: string) =>
+  request(`/messages/${id}/reactions`, { method: 'POST', body: JSON.stringify({ emoji }) });
+
+export const duplicateTask = (id: number) =>
+  request<{ id: number }>(`/tasks/${id}/duplicate`, { method: 'POST' });
+
+export const fileAvailability = () => request<{ available: boolean; writable: boolean }>(`/files/availability?${qs({ workspaceId })}`);
+export const channelFiles = (entityId: string) => request<Array<{ id: string; filename: string; mime_type: string; url: string }>>(
+  `/files?${qs({ workspaceId, entityType: 'channel', entityId })}`,
+);
+export const addTaskRelationship = (id: number, relatedTaskId: number, type: string) =>
+  request(`/tasks/${id}/dependencies`, { method: 'POST', body: JSON.stringify({ relatedTaskId, type }) });
+export const removeTaskRelationship = (id: string) => request(`/dependencies/${id}`, { method: 'DELETE' });
+
 export async function exportTasksCsv(listId?: string) {
-  const previous = getToken();
-  if (previous && tokenExpiresSoon(previous)) await refreshSession(previous);
-  const response = await fetch(`/api/export/csv?${qs({ workspaceId, listId, download: '1' })}`,
-    { headers: { Authorization: `Bearer ${getToken() ?? ''}` } });
-  if (!response.ok) throw new Error('Could not export tasks');
-  const url = URL.createObjectURL(await response.blob());
+  await downloadCsv(`/export/csv?${qs({ workspaceId, listId, download: '1' })}`, 'ynk-export.csv');
+}
+
+export const exportAuditCsv = () => downloadCsv(`/audit-logs/export?${qs({ workspaceId })}`, 'ynk-audit-log.csv');
+
+async function downloadCsv(path: string, filename: string) {
+  const csv = await request<Blob>(path, {}, true, true);
+  const url = URL.createObjectURL(csv);
   const anchor = document.createElement('a');
   anchor.href = url;
-  anchor.download = 'ynk-export.csv';
+  anchor.download = filename;
   anchor.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export type RecurrenceFrequency = 'daily' | 'weekly' | 'monthly' | 'yearly';
 export const taskRecurrence = {
+  search: (search: string) => request<Array<{ id: number; title: string; custom_id: string | null; next_run_at: string | null }>>(`/reports/recurring-templates?${qs({ workspaceId, search })}`),
   get: (id: number) => request<{ rule: { rrule: string; next_run_at: string | null; active: boolean } | null }>(`/tasks/${id}/recurrence`),
   save: (id: number, frequency: RecurrenceFrequency, interval: number) =>
     request(`/tasks/${id}/recurrence`, { method: 'POST', body: JSON.stringify({ frequency, interval, mode: 'on_schedule' }) }),
@@ -317,12 +334,19 @@ async function refreshSession(previousToken: string | null): Promise<boolean> {
   return refreshing;
 }
 
-async function request<T>(path: string, options: RequestInit = {}, retry = true): Promise<T> {
+function sessionEnded() {
+  setToken(null);
+  localStorage.removeItem(refreshKey);
+  if (window.location.pathname !== '/login') window.location.replace('/login?expired=1');
+  return new Error('Your session expired. Sign in again to continue.');
+}
+
+async function request<T>(path: string, options: RequestInit = {}, retry = true, blob = false): Promise<T> {
   const publicAuth = path === '/auth/login' || path === '/auth/register';
   const previous = publicAuth ? null : getToken();
   if (retry && previous && tokenExpiresSoon(previous)) {
     const restored = await refreshSession(previous);
-    if (!restored && !getToken()) throw new Error('Your session ended. Sign in again.');
+    if (!restored && !getToken()) throw sessionEnded();
   }
   const token = publicAuth ? null : getToken();
   const res = await fetch(`/api${path}`, {
@@ -334,16 +358,18 @@ async function request<T>(path: string, options: RequestInit = {}, retry = true)
     },
   });
   if (res.status === 401 && retry && token && (await refreshSession(token))) {
-    return request<T>(path, options, false);
+    return request<T>(path, options, false, blob);
   }
+  if (!publicAuth && res.status === 401 && !localStorage.getItem(refreshKey)) throw sessionEnded();
   if (!res.ok) {
     const text = await res.text();
     let message = text;
     try { message = JSON.parse(text).message ?? text; } catch { /* plain text */ }
+    if (res.status === 403 && !publicAuth) throw new Error(`You don’t have permission to do this. ${message || 'Contact your workspace administrator for access.'}`);
     throw new Error(message || `Request failed (${res.status})`);
   }
   if (res.status === 204) return undefined as T;
-  return res.json() as Promise<T>;
+  return (blob ? res.blob() : res.json()) as Promise<T>;
 }
 
 async function uploadFile(file: File | Blob, filename: string, entityType: string, entityId: string): Promise<any> {
@@ -360,7 +386,10 @@ async function uploadFile(file: File | Blob, filename: string, entityType: strin
     body: form,
     headers: token ? { authorization: `Bearer ${token}` } : undefined,
   });
-  if (!res.ok) throw new Error((await res.text()) || `Upload failed (${res.status})`);
+  if (!res.ok) {
+    const failure = await res.json().catch(() => null);
+    throw new Error(failure?.message || `Upload failed (${res.status})`);
+  }
   return res.json();
 }
 

@@ -247,7 +247,8 @@ export function GoalsPage() {
             </div>
           ))}
           {!filtered.length && (
-            <EmptyState icon={Target} title="No goals here" description="Set quarterly objectives and key results, then link the work that moves them." />
+            <EmptyState icon={Target} title="No goals here" description="Set quarterly objectives and key results, then link the work that moves them."
+              action={<Button variant="primary" className="min-h-11" onClick={() => { setGoalError(''); setNewGoal(true); }}>New goal</Button>} />
           )}
         </div>
       </div>

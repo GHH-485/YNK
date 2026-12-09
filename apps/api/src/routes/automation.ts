@@ -1,5 +1,7 @@
 import { FastifyInstance } from 'fastify';
 import crypto from 'node:crypto';
+import { Readable } from 'node:stream';
+import { csvCell } from '../lib/csv';
 import { z } from 'zod';
 import { one, q } from '../db';
 import { badRequest, notFound, parse, uuidParam } from '../lib/http';
@@ -278,6 +280,27 @@ export default async function automationRoutes(app: FastifyInstance) {
   });
 
   // ── Audit log ─────────────────────────────────────────────────────────────
+  app.get('/audit-logs/export', { preHandler: [app.authenticate] }, async (req, reply) => {
+    const { workspaceId } = parse(z.object({ workspaceId: z.string().uuid() }), req.query);
+    await requireCompanyAdmin(req.user.sub, workspaceId);
+    const snapshot = await one<{ id: string }>('SELECT coalesce(max(id),0)::text AS id FROM audit_logs WHERE workspace_id=$1', [workspaceId]);
+    async function* rows() {
+      yield 'timestamp,actor,action,entity_type,entity_id\r\n';
+      let cursor = snapshot?.id ?? '0';
+      while (true) {
+        const events = await q<{ id: string; created_at: Date; actor: string | null; action: string; entity_type: string; entity_id: string }>(
+          `SELECT a.id::text,a.created_at,u.name AS actor,a.action,a.entity_type,a.entity_id
+           FROM audit_logs a LEFT JOIN users u ON u.id=a.actor_id
+           WHERE a.workspace_id=$1 AND a.id<=$2::bigint ORDER BY a.id DESC LIMIT 500`, [workspaceId, cursor],
+        );
+        for (const e of events) yield [e.created_at.toISOString(), e.actor ?? 'System', e.action, e.entity_type, e.entity_id].map(csvCell).join(',') + '\r\n';
+        if (events.length < 500) return;
+        cursor = (BigInt(events[events.length - 1].id) - 1n).toString();
+      }
+    }
+    return reply.type('text/csv; charset=utf-8').header('Content-Disposition', 'attachment; filename="ynk-audit-log.csv"').send(Readable.from(rows()));
+  });
+
   app.get('/audit-logs', { preHandler: [app.authenticate] }, async (req) => {
     const { workspaceId, limit } = req.query as Record<string, string>;
     await requireCompanyAdmin(req.user.sub, workspaceId);

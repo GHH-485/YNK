@@ -322,6 +322,7 @@ export async function requireChannelAccess(
   need: Access = 'view',
 ) {
   const access = await requireWorkspaceAccess(userId, channel.workspace_id, need === 'view' ? 'comment' : need);
+  if (access.features.chat === false) throw forbidden('Chat is disabled for your role');
   const restricted = channel.is_private || channel.kind === 'dm' || channel.kind === 'group_dm';
   if (restricted) {
     const member = await one('SELECT 1 AS ok FROM channel_members WHERE channel_id=$1 AND user_id=$2', [channel.id, userId]);

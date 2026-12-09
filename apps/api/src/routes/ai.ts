@@ -1,7 +1,7 @@
 import { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { one, q, tx } from '../db';
-import { badRequest, notFound, parse, uuidParam } from '../lib/http';
+import { HttpError, badRequest, notFound, parse, uuidParam } from '../lib/http';
 import { requireCompanyAdmin, requireDocAccess, requireScopeAccess, requireTaskAccess, requireWorkspaceAccess, visibleSpaceIds } from '../lib/permissions';
 import { env } from '../env';
 import {
@@ -24,27 +24,31 @@ const WRITER_PROMPTS: Record<string, string> = {
   tasks: 'Convert the following text into a JSON array of task titles: ["..."]',
 };
 
+async function localModelStatus(baseUrl: string): Promise<{ ok: boolean; models: string[] }> {
+  try {
+    const res = await fetch(`${baseUrl.replace(/\/$/, '')}/api/tags`, { signal: AbortSignal.timeout(3000) });
+    if (res.ok) {
+      const data = await res.json() as { models?: Array<{ name: string }> };
+      return { ok: true, models: (data.models ?? []).map((model) => model.name) };
+    }
+  } catch { /* Optional provider is offline. */ }
+  return { ok: false, models: [] };
+}
+
 export default async function aiRoutes(app: FastifyInstance) {
   app.get('/ai/status', { preHandler: [app.authenticate] }, async (req) => {
     const { workspaceId } = req.query as { workspaceId?: string };
-    let ollama: any = { ok: false };
-    try {
-      const res = await fetch(`${env.OLLAMA_URL}/api/tags`, { signal: AbortSignal.timeout(3000) });
-      if (res.ok) {
-        const data: any = await res.json();
-        ollama = { ok: true, models: (data.models ?? []).map((m: any) => m.name) };
-      }
-    } catch {
-      ollama = { ok: false, models: [] };
-    }
-    const whisper = await whisperHealth();
-    let config = null;
+    let c: Awaited<ReturnType<typeof getAiConfig>> | null = null;
     if (workspaceId) {
       await requireWorkspaceAccess(req.user.sub, workspaceId, 'edit');
-      const c = await getAiConfig(workspaceId);
-      config = { provider: c.provider, chatModel: c.chatModel, embedModel: c.embedModel, baseUrl: c.baseUrl };
+      c = await getAiConfig(workspaceId);
     }
-    return { ollama, whisper, config, embedDim: env.AI_EMBED_DIM };
+    const [ollama, whisper] = await Promise.all([localModelStatus(c?.provider === 'ollama' ? c.baseUrl : env.OLLAMA_URL), whisperHealth()]);
+    const config = c ? { provider: c.provider, chatModel: c.chatModel, embedModel: c.embedModel, baseUrl: c.baseUrl } : null;
+    const ready = c?.provider === 'ollama'
+      ? ollama.ok && ollama.models.some((name) => name === c.chatModel || name === c.chatModel + ':latest')
+      : Boolean(c?.apiKey);
+    return { ollama, whisper, config, ready, embedDim: env.AI_EMBED_DIM };
   });
 
   app.post('/ai/chat', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } }, preHandler: [app.authenticate] }, async (req) => {
@@ -68,7 +72,20 @@ export default async function aiRoutes(app: FastifyInstance) {
          ORDER BY created_at DESC, (role='assistant') DESC LIMIT 6`, [threadId],
       )).reverse();
     }
-    const result = await answerWithRag(body.workspaceId, body.question, history, req.user.sub);
+    const config = await getAiConfig(body.workspaceId);
+    if (config.provider === 'ollama') {
+      const status = await localModelStatus(config.baseUrl);
+      if (!status.ok || !status.models.some((name) => name === config.chatModel || name === config.chatModel + ':latest')) {
+        return { unavailable: true, answer: status.ok ? 'The configured AI model is not installed.' : 'The configured AI service is offline.', sources: [], threadId };
+      }
+    } else if (!config.apiKey) {
+      return { unavailable: true, answer: 'The configured AI provider needs credentials.', sources: [], threadId };
+    }
+    const result = await answerWithRag(body.workspaceId, body.question, history, req.user.sub).catch((error) => {
+      if (error instanceof HttpError && error.statusCode === 409) return null;
+      throw error;
+    });
+    if (!result) return { unavailable: true, answer: 'The AI provider is temporarily unavailable.', sources: [], threadId };
     const savedThreadId = await tx(async (client) => {
       let id = threadId;
       if (!id) {

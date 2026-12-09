@@ -3,7 +3,7 @@ import {
   Download, Eraser, MousePointer2, PenLine, Plus, Square, StickyNote, Trash2, Type,
 } from 'lucide-react';
 import { api } from '../lib/api';
-import { Button, IconButton, Spinner, Tooltip } from '../components/ui';
+import { Button, EmptyState, IconButton, Spinner, Tooltip } from '../components/ui';
 import { cn, download } from '../lib/utils';
 import type { Whiteboard } from '../lib/types';
 import { useApp } from '../store/app';
@@ -206,6 +206,9 @@ export function WhiteboardPage() {
   };
 
   if (loading) return <div className="flex h-full items-center justify-center"><Spinner /></div>;
+  if (boards.length === 0) return <EmptyState icon={Square} title="No whiteboards yet"
+    description={boardError || 'Create a board to sketch ideas and work together.'}
+    action={<Button variant="primary" className="min-h-11" disabled={creatingBoard} onClick={createBoard}>New board</Button>} />;
 
   return (
     <div className="flex h-full">

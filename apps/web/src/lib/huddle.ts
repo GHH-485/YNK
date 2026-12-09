@@ -82,13 +82,17 @@ export class HuddleSession {
       try {
         this.localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: true });
       } catch (err) {
-        this.emitState({ error: `Camera/microphone unavailable: ${(err as Error).message}. Joining listen-only.` });
         try {
           this.localStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-          this.state.camera = false;
+          this.emitState({ error: 'Camera unavailable. Joined with audio only.' });
         } catch {
           this.localStream = null;
+          this.emitState({ error: 'Microphone and camera unavailable. Joined in listen-only mode.' });
         }
+      }
+      if (this.closed) {
+        this.localStream?.getTracks().forEach((track) => track.stop());
+        return null;
       }
       this.cameraTrack = this.localStream?.getVideoTracks()[0] ?? null;
       this.emitState({
@@ -108,6 +112,7 @@ export class HuddleSession {
         return this.localStream;
       }
       const ack = await this.emitWithAck('call:join', { callId: this.callId });
+      if (this.closed) { this.socket.emit('call:leave', { callId: this.callId }); return null; }
       if (!ack?.ok) throw new Error(ack?.error ?? 'Could not join the call');
       const selfId: string = ack.self;
       const existing: HuddleParticipant[] = (ack.participants ?? []).map((p: any) => ({ ...p }));
@@ -119,6 +124,7 @@ export class HuddleSession {
           ...existing,
         ],
       });
+      this.socket.emit('call:state', { callId: this.callId, mic: this.state.mic, camera: this.state.camera });
       // Newcomer initiates an offer to every participant already in the room.
       for (const peer of existing) await this.createOffer(peer.socketId);
       return this.localStream;
@@ -208,10 +214,8 @@ export class HuddleSession {
     for (const track of this.localStream?.getTracks() ?? []) {
       pc.addTrack(track, this.localStream!);
     }
-    if (!this.localStream) {
-      pc.addTransceiver('audio', { direction: 'recvonly' });
-      pc.addTransceiver('video', { direction: 'recvonly' });
-    }
+    if (!this.localStream?.getAudioTracks().length) pc.addTransceiver('audio', { direction: 'recvonly' });
+    if (!this.localStream?.getVideoTracks().length) pc.addTransceiver('video', { direction: 'recvonly' });
 
     pc.onicecandidate = (event) => {
       if (!event.candidate) return;
@@ -331,6 +335,7 @@ export class HuddleSession {
   }
 
   toggleMic() {
+    if (!this.localStream?.getAudioTracks().length) return;
     const enabled = !this.state.mic;
     for (const track of this.localStream?.getAudioTracks() ?? []) track.enabled = enabled;
     this.emitState({ mic: enabled });
@@ -338,6 +343,7 @@ export class HuddleSession {
   }
 
   toggleCamera() {
+    if (!this.localStream?.getVideoTracks().length) return;
     const enabled = !this.state.camera;
     for (const track of this.localStream?.getVideoTracks() ?? []) track.enabled = enabled;
     this.emitState({ camera: enabled });
@@ -357,8 +363,8 @@ export class HuddleSession {
       track.onended = () => void this.stopShare();
       this.emitState({ screen: true });
       this.socket?.emit('call:state', { callId: this.callId, screen: true });
-    } catch {
-      /* user cancelled the picker */
+    } catch (error) {
+      if ((error as Error).name !== 'NotAllowedError') this.emitState({ error: 'Screen sharing could not start.' });
     }
   }
 

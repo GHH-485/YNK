@@ -1,6 +1,7 @@
 import { FastifyInstance } from 'fastify';
 import crypto from 'node:crypto';
 import { Readable } from 'node:stream';
+import { csvCell } from '../lib/csv';
 import { z } from 'zod';
 import { buildSchema, graphql, parse as parseGql, validate, specifiedRules, NoSchemaIntrospectionCustomRule, Kind } from 'graphql';
 import { one, q } from '../db';
@@ -287,11 +288,6 @@ export default async function apiRoutes(app: FastifyInstance) {
     }), req.query);
     await requireLeadership(req.user.sub, workspaceId, true);
     await requireScopeAccess(req.user.sub, { workspaceId, listId }, 'view');
-    const encode = (value: unknown) => {
-      const text = String(value ?? '');
-      const safe = /^[\t\r\n]|^\s*[=+\-@]/.test(text) ? "'" + text : text;
-      return '"' + safe.replace(/"/g, '""') + '"';
-    };
     const options = { workspaceId, viewerId: req.user.sub, listId, includeSubtasks: true, showClosed: true, includeArchived: true, limit: 500 };
     const initial = await listTasks(options);
     async function* rows() {
@@ -300,7 +296,7 @@ export default async function apiRoutes(app: FastifyInstance) {
       for (let offset = 0; batch.length; offset += options.limit) {
         for (const task of batch) {
           yield [task.custom_id, task.title, task.status_name, task.priority, task.assignees.map((a: any) => a.name).join('; '),
-            task.due_date, task.sprint_points, task.time_estimate, task.tags.map((tag: any) => tag.name).join('; ')].map(encode).join(',') + '\r\n';
+            task.due_date, task.sprint_points, task.time_estimate, task.tags.map((tag: any) => tag.name).join('; ')].map(csvCell).join(',') + '\r\n';
         }
         if (batch.length < options.limit) break;
         batch = await listTasks({ ...options, offset: offset + options.limit });

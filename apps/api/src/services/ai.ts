@@ -79,9 +79,9 @@ async function postJson(url: string, body: unknown, headers: Record<string, stri
     headers: { 'content-type': 'application/json', ...headers },
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(120_000),
-  });
+  }).catch(() => { throw new HttpError(409, 'The configured AI service is unreachable. Check the connection and retry.', 'ai_unavailable'); });
   if (!res.ok) {
-    throw new HttpError(502, `AI provider error ${res.status}: ${(await res.text()).slice(0, 500)}`, 'ai_error');
+    throw new HttpError(409, 'The AI provider could not serve this request. Check the configured model and credentials.', 'ai_unavailable');
   }
   return res.json() as Promise<any>;
 }

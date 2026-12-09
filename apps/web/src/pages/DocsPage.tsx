@@ -12,7 +12,7 @@ import {
   Share2, ShieldCheck, Sparkles, Trash2, Users,
 } from 'lucide-react';
 import { api, isDemo } from '../lib/api';
-import { useTree } from '../lib/queries';
+import { useTree, useWorkspace } from '../lib/queries';
 import { useApp } from '../store/app';
 import { Button, EmptyState, IconButton, Menu, MenuItem, Modal, SearchInput, Spinner, Tooltip } from '../components/ui';
 import { cn, download, relTime } from '../lib/utils';
@@ -79,6 +79,8 @@ function DocTree({ parentId = 'root', docs, depth = 0 }: { parentId?: string; do
 }
 
 function Editor({ doc, onSaved }: { doc: Doc; onSaved: () => void }) {
+  const [aiError, setAiError] = useState('');
+  const { data: workspace } = useWorkspace();
   const [title, setTitle] = useState(doc.title);
   const [verified, setVerified] = useState(Boolean(doc.verified));
   const [saving, setSaving] = useState<'idle' | 'saving' | 'saved'>('idle');
@@ -235,27 +237,28 @@ function Editor({ doc, onSaved }: { doc: Doc; onSaved: () => void }) {
           </Tooltip>
         ))}
         <span className="mx-1 h-4 w-px bg-line" />
-        <Menu
+        {workspace?.features?.ai !== false && <Menu
           width={190}
           trigger={<button className="flex h-6 items-center gap-1 rounded px-1 text-2xs text-brand hover:bg-brand/10"><Sparkles size={11} /> AI</button>}
         >
           <MenuItem onClick={async () => {
+            setAiError('');
             try {
+              const status = await api.ai.status();
+              if (status.ready === false || (status.config?.provider === 'ollama' && !status.ollama?.ok)) {
+                setAiError('The local AI service is unavailable.');
+                return;
+              }
               const result = await api.ai.chat(`Summarise this wiki page in three bullets:\n\n${editor.getText().slice(0, 4000)}`);
-              const html = result.answer
-                .split('\n')
-                .filter((line) => line.trim())
-                .map((line) => `<p>${line.replace(/[*_#]/g, '')}</p>`)
-                .join('');
-              editor.chain().focus().insertContent(`<hr/>${html}`).run();
-            } catch {
-              /* model offline — the editor stays untouched */
+              const paragraphs = result.answer.split('\n').filter((line) => line.trim())
+                .map((line) => ({ type: 'paragraph', content: [{ type: 'text', text: line }] }));
+              if (paragraphs.length) editor.chain().focus().insertContent(paragraphs).run();
+            } catch (error) {
+              setAiError(error instanceof Error ? error.message : 'Could not summarise this page.');
             }
           }}>Summarise page</MenuItem>
-          <MenuItem>Rewrite selection</MenuItem>
-          <MenuItem>Extract action items</MenuItem>
-          <MenuItem>Translate to English</MenuItem>
-        </Menu>
+        </Menu>}
+        {aiError && <p role="status" className="text-xs text-muted">{aiError}</p>}
         <div className="ml-auto flex items-center gap-1">
           <Menu
             align="right"
