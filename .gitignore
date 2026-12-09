@@ -21,3 +21,6 @@ Thumbs.db
 # local whisper models / recordings
 models/
 recordings/
+
+.playwright-mcp/
+dump.rdb
