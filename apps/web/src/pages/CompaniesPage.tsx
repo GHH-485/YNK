@@ -3,9 +3,11 @@ import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api, companies, currentWorkspaceId, selectCompany } from '../lib/api';
 import { useMe } from '../lib/queries';
+import { usePwaInstall } from '../lib/pwa';
 import { Button } from '../components/ui';
 
 export function CompaniesPage() {
+  const pwa = usePwaInstall();
   const { data: active = [], isError: listError } = useQuery({ queryKey: ['companies'], queryFn: companies.list });
   const { data: invitations = [], isError: inviteError } = useQuery({ queryKey: ['company-invitations'], queryFn: companies.invitations });
   const { data: me } = useMe();
@@ -35,9 +37,11 @@ export function CompaniesPage() {
           <h1 className="text-xl font-semibold">{me?.name ? `Welcome, ${me.name.trim().split(/\s+/)[0]}` : 'Companies'}</h1>
           <div className="flex items-center gap-3 text-xs">
             {me?.isServerAdmin && <Link to="/superadmin">Platform admin</Link>}
+            {pwa.canInstall && <Button onClick={pwa.install}>Install App</Button>}
             <Button onClick={async () => { await api.logout(); window.location.assign('/login'); }}>Sign out</Button>
           </div>
         </header>
+        {pwa.showAppleTip && <p className="text-xs text-muted">To install YNK, tap Share, then Add to Home Screen.</p>}
         {(error || listError || inviteError) && <p role="alert" className="text-sm text-danger">{error || 'Could not load all companies.'}</p>}
         {active.length > 0 && <section className="card space-y-2 p-4">
           <h2 className="font-semibold">Your companies</h2>

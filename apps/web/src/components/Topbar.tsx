@@ -1,13 +1,14 @@
 import { useEffect, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
-  Bell, Check, ChevronRight, Command, Moon, PanelLeft, Play, Search, Sparkles, Square, Sun, Timer, Wifi, WifiOff, X,
+  Bell, Check, ChevronRight, Command, Download, Moon, PanelLeft, Play, Search, Sparkles, Square, Sun, Timer, Wifi, WifiOff, X,
 } from 'lucide-react';
 import { cn, fmtDuration, relTime } from '../lib/utils';
 import { useApp } from '../store/app';
 import { api, isDemo } from '../lib/api';
 import { useMe, useNotifications, useTree, useWorkspace } from '../lib/queries';
 import { isStaff } from '../lib/access';
+import { usePwaInstall } from '../lib/pwa';
 import { Avatar, Drawer, IconButton, Menu, MenuItem, MenuLabel, Tooltip } from './ui';
 
 const CRUMB_LABELS: Record<string, string> = {
@@ -17,6 +18,7 @@ const CRUMB_LABELS: Record<string, string> = {
 };
 
 export function Topbar() {
+  const pwa = usePwaInstall();
   const navigate = useNavigate();
   const location = useLocation();
   const { data: tree } = useTree();
@@ -152,6 +154,8 @@ export function Topbar() {
           {timeAllowed && <MenuItem icon={Timer} onClick={() => navigate('/time')}>Timesheets</MenuItem>}
         </>}
         <MenuItem icon={Check} onClick={() => navigate('/settings')}>Preferences</MenuItem>
+        {pwa.canInstall && <MenuItem icon={Download} onClick={pwa.install}>Install App</MenuItem>}
+        {pwa.showAppleTip && <p className="px-2.5 py-2 text-xs text-muted">To install YNK, tap Share, then Add to Home Screen.</p>}
         <div className="divider my-1" />
         <MenuItem icon={Play} onClick={async () => { await api.logout(); window.location.replace('/login'); }}>Switch account</MenuItem>
         <MenuItem icon={Square} onClick={async () => { await api.logout(); window.location.replace('/login'); }}>Sign out</MenuItem>
