@@ -1,5 +1,7 @@
 import { q } from '../db';
 import { publish } from '../redis';
+import { addJob, Q } from '../queues';
+import { pushPublicKey } from '../services/push';
 
 export interface ActivityInput {
   workspaceId: string;
@@ -88,6 +90,7 @@ export async function notify(input: NotifyInput): Promise<void> {
       entityId: input.entityId,
     });
   }
+  if (pushPublicKey) await addJob(Q.notifications, 'web-push', { workspaceId: input.workspaceId, targets });
 }
 
 export async function mentionTargets(workspaceId: string, text: string): Promise<string[]> {

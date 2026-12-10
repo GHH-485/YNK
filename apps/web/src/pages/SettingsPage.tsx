@@ -7,10 +7,12 @@ import {
   Sparkles, Trash2, User as UserIcon, Users, Zap,
 } from 'lucide-react';
 import { api, companies, companyAudit, isDemo } from '../lib/api';
-import { isCompanyAdmin, roleLabel, settingsTabAllowed } from '../lib/access';
+import { isCompanyAdmin, managesTasks, roleLabel, settingsTabAllowed } from '../lib/access';
 import { companyRoles, exportAuditCsv, fileAvailability } from '../lib/api';
 import { RoleSettings } from './RoleSettings';
 import { AutomationForm } from './AutomationForm';
+import { PushNotifications } from '../components/PushNotifications';
+import { DailyTaskSettings } from './DailyTaskSettings';
 import { deleteAutomation } from '../lib/api';
 import { useInvalidate, useMe, useMembers, useTree, useWorkspace } from '../lib/queries';
 import { useApp } from '../store/app';
@@ -29,6 +31,7 @@ const TABS = [
   { id: 'ai', label: 'AI & models', icon: Brain2 },
   { id: 'integrations', label: 'Integrations', icon: Link2 },
   { id: 'notifications', label: 'Notifications', icon: Bell },
+  { id: 'daily-tasks', label: 'Daily task rules', icon: Zap },
   { id: 'security', label: 'Security', icon: Shield },
   { id: 'workspaces', label: 'Workspaces', icon: Building2 },
   { id: 'trash', label: 'Trash', icon: Trash2 },
@@ -62,12 +65,13 @@ export function SettingsPage() {
   const [auditExport, setAuditExport] = useState({ busy: false, error: '' });
   const [params, setParams] = useSearchParams();
   const requestedTab = params.get('tab') ?? 'profile';
-  const { data: workspace } = useWorkspace();
+  const { data: workspace, isPending: workspacePending } = useWorkspace();
   const { data: members = [], refetch: refetchMembers, isPending: membersPending, isError: membersError } = useMembers();
   const { data: me } = useMe();
   const myRole = workspace?.role;
   const manageMembers = isCompanyAdmin(myRole);
-  const visibleTabs = TABS.filter((tab) => settingsTabAllowed(tab.id, myRole));
+  const canSchedule = managesTasks(myRole) && workspace?.features?.tasks !== false && !isDemo();
+  const visibleTabs = TABS.filter((tab) => tab.id === 'daily-tasks' ? canSchedule : settingsTabAllowed(tab.id, myRole));
   const active = visibleTabs.some((tab) => tab.id === requestedTab) ? requestedTab : 'profile';
   const roles = useQuery({
     queryKey: ['company-roles', workspace?.id], queryFn: companyRoles.list,
@@ -511,8 +515,15 @@ export function SettingsPage() {
             </section>
           )}
 
+          {requestedTab !== active && !workspacePending && TABS.some(tab => tab.id === requestedTab) && (
+            <p role="alert" className="mb-3 text-sm text-danger">
+              {requestedTab === 'daily-tasks' ? 'You are not authorized to manage daily task rules.' : 'You are not authorized to access this settings page.'}
+            </p>
+          )}
+          {active === 'daily-tasks' && <DailyTaskSettings />}
           {active === 'notifications' && (
             <section className="space-y-3">
+              <PushNotifications />
               <Header title="Notifications" description="Choose what reaches you in-app, by email, or on the desktop. Saved on this device only — there is no server-side preference store yet." />
               <div className="rounded-xl border border-line bg-surface">
                 {[
@@ -520,7 +531,6 @@ export function SettingsPage() {
                   ['comments', 'Mentions & replies', 'When you are @mentioned or someone replies'],
                   ['due', 'Due date reminders', 'Morning reminder for work due today'],
                   ['digest', 'Weekly digest', 'Monday summary of your team’s week'],
-                  ['desktop', 'Desktop notifications', 'Browser notifications while YNK is open'],
                   ['importantOnly', 'Important only', 'Mute everything not marked important'],
                   ['email', 'Email notifications', 'Delivered through your own SMTP relay'],
                 ].map(([key, title, hint]) => (

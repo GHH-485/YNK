@@ -4,6 +4,7 @@ import { one, q } from '../db';
 import { Q, getQueue } from '../queues';
 import { dispatchTrigger } from '../lib/automation';
 import { processDueRecurrences, spawnOccurrence } from '../lib/recurrence';
+import { runDailyTasks } from '../lib/dailyTasks';
 import { notify } from '../lib/activity';
 import { assertPublicHttpUrl } from '../lib/security';
 import { indexEntity, answerWithRag, chat, getAiConfig, parseJsonLoose } from '../services/ai';
@@ -11,6 +12,7 @@ import { getObjectBuffer, putObject } from '../services/storage';
 import { transcribe } from '../services/whisper';
 import { fetchInbox, sendMail } from '../services/mail';
 import { publish } from '../redis';
+import { sendWorkspacePush } from '../services/push';
 
 const connection = (() => {
   const url = new URL(env.REDIS_URL);
@@ -35,6 +37,10 @@ function worker(name: string, handler: (job: Job) => Promise<unknown>) {
 const workers: Worker[] = [];
 
 export function startWorkers(): void {
+  workers.push(worker(Q.notifications, async (job) => {
+    if (job.name === 'web-push') await sendWorkspacePush(job.data.workspaceId, job.data.targets);
+  }));
+
   // ── Automations ───────────────────────────────────────────────────────────
   workers.push(
     worker(Q.automation, async (job) => {
@@ -48,7 +54,10 @@ export function startWorkers(): void {
   // ── Recurring scan + due-date reminders (repeatable) ─────────────────────
   workers.push(
     worker(Q.recurring, async (job) => {
-      if (job.name === 'scan') return processDueRecurrences();
+      if (job.name === 'scan') {
+        const recurring = await processDueRecurrences();
+        return recurring + await runDailyTasks();
+      }
       if (job.name === 'spawn') return spawnOccurrence(Number(job.data.taskId));
       if (job.name === 'reminders') {
         const due = await q<any>(

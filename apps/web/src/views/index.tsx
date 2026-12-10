@@ -15,6 +15,7 @@ import type { Status, Task, User, ViewType } from '../lib/types';
 import { Avatar, AvatarStack, Badge, Checkbox, EmptyState, Progress, StatusDot, Tooltip } from '../components/ui';
 import { useActivity } from '../lib/queries';
 import { useApp } from '../store/app';
+import { TaskCompletion, taskIsComplete } from '../components/TaskCompletion';
 
 export interface ViewProps {
   tasks: Task[];
@@ -221,8 +222,9 @@ function ListRow({
               {expanded ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
             </button>
           )}
+          <TaskCompletion task={task} />
           <StatusDot color={status.color} />
-          <span className="truncate text-[13px] font-medium">{task.title}</span>
+          <span className={cn('min-w-0 truncate text-[13px] font-medium', taskIsComplete(task) && 'line-through')}>{task.title}</span>
           {task.tags.slice(0, 2).map((tag) => (
             <span key={tag.id} className="hidden shrink-0 rounded-full px-1.5 text-2xs lg:inline" style={{ background: `${tag.color}20`, color: tag.color }}>{tag.name}</span>
           ))}
@@ -273,10 +275,11 @@ function ListRow({
 }
 
 // ── Board ───────────────────────────────────────────────────────────────────
-function BoardCard({ task, statuses, onOpen }: { task: Task; statuses: Status[]; onOpen: (id: number) => void }) {
+function BoardCard({ task, statuses, onOpen, restricted }: { task: Task; statuses: Status[]; onOpen: (id: number) => void; restricted?: boolean }) {
   const { attributes, listeners, setNodeRef, transform, isDragging } = useDraggable({
     id: `task-${task.id}`,
     data: { task },
+    disabled: restricted,
   });
   const status = statusOf(task, statuses);
   const progress = task.checklist?.total ? Math.round((task.checklist.resolved / task.checklist.total) * 100) : null;
@@ -289,8 +292,8 @@ function BoardCard({ task, statuses, onOpen }: { task: Task; statuses: Status[];
         isDragging && 'z-50 opacity-80 shadow-pop',
       )}
       onClick={() => onOpen(task.id)}
-      {...listeners}
-      {...attributes}
+      {...(!restricted && listeners)}
+      {...(!restricted && attributes)}
     >
       {task.cover_image && <img src={task.cover_image} alt="" className="mb-2 h-24 w-full rounded-md object-cover" />}
       <div className="mb-1.5 flex items-center gap-1.5">
@@ -300,7 +303,10 @@ function BoardCard({ task, statuses, onOpen }: { task: Task; statuses: Status[];
           <span key={tag.id} className="rounded-full px-1.5 text-2xs" style={{ background: `${tag.color}20`, color: tag.color }}>{tag.name}</span>
         ))}
       </div>
-      <p className="text-[13px] font-medium leading-snug">{task.title}</p>
+      <div className="flex items-center gap-2">
+        <TaskCompletion task={task} />
+        <p className={cn('min-w-0 break-words text-[13px] font-medium leading-snug', taskIsComplete(task) && 'line-through')}>{task.title}</p>
+      </div>
       {progress !== null && <Progress value={progress} height={3} className="mt-2" color={status.color} />}
       <div className="mt-2 flex items-center gap-1.5">
         <Badge color={PRIORITY_META[task.priority]?.color}>{PRIORITY_META[task.priority]?.label}</Badge>
@@ -319,10 +325,10 @@ function BoardCard({ task, statuses, onOpen }: { task: Task; statuses: Status[];
 }
 
 function BoardColumn({
-  id, label, color, tasks, wip, statuses, onOpen, onCreate, limit,
+  id, label, color, tasks, wip, statuses, onOpen, onCreate, restricted,
 }: {
   id: string; label: string; color: string; tasks: Task[]; wip?: number;
-  statuses: Status[]; onOpen: (id: number) => void; onCreate: (title: string, statusId?: string) => void; limit?: string;
+  statuses: Status[]; onOpen: (id: number) => void; onCreate: (title: string, statusId?: string) => void; restricted?: boolean;
 }) {
   const { setNodeRef, isOver } = useDroppable({ id: `col-${id}` });
   const [adding, setAdding] = useState(false);
@@ -338,10 +344,10 @@ function BoardColumn({
         {wip ? <span className={cn('text-2xs', overLimit ? 'text-danger' : 'text-faint')}>/ {wip}</span> : null}
         {overLimit && <AlertTriangle size={11} className="text-danger" />}
         <div className="flex-1" />
-        <button onClick={() => setAdding(true)} className="icon-btn h-5 w-5"><Plus size={12} /></button>
+        {!restricted && <button onClick={() => setAdding(true)} className="icon-btn h-5 w-5"><Plus size={12} /></button>}
       </div>
       <div ref={setNodeRef} className={cn('flex min-h-[120px] flex-1 flex-col gap-1.5 overflow-y-auto px-1.5 pb-1.5 scroll-thin', isOver && 'bg-brand/[0.04]')}>
-        {tasks.map((task) => <BoardCard key={task.id} task={task} statuses={statuses} onOpen={onOpen} />)}
+        {tasks.map((task) => <BoardCard key={task.id} task={task} statuses={statuses} onOpen={onOpen} restricted={restricted} />)}
         {adding && (
           <div className="rounded-lg border border-line bg-surface p-1.5">
             <input
@@ -361,13 +367,13 @@ function BoardColumn({
             />
           </div>
         )}
-        {!tasks.length && !adding && <p className="px-2 py-4 text-center text-2xs text-faint">Drop tasks here</p>}
+        {!tasks.length && !adding && <p className="px-2 py-4 text-center text-2xs text-faint">{restricted ? 'No tasks' : 'Drop tasks here'}</p>}
       </div>
     </div>
   );
 }
 
-export function BoardView({ tasks, statuses, members, groupBy, onOpen, onPatch, onCreate }: ViewProps) {
+export function BoardView({ tasks, statuses, members, groupBy, onOpen, onPatch, onCreate, restricted }: ViewProps & { restricted?: boolean }) {
   const [active, setActive] = useState<Task | null>(null);
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
 
@@ -413,11 +419,12 @@ export function BoardView({ tasks, statuses, members, groupBy, onOpen, onPatch, 
             statuses={statuses}
             onOpen={onOpen}
             onCreate={onCreate}
+            restricted={restricted}
           />
         ))}
-        <button className="flex w-[240px] shrink-0 items-center justify-center gap-1 rounded-xl border border-dashed border-line text-xs text-faint hover:border-faint hover:text-muted">
+        {!restricted && <button className="flex w-[240px] shrink-0 items-center justify-center gap-1 rounded-xl border border-dashed border-line text-xs text-faint hover:border-faint hover:text-muted">
           <Plus size={13} /> Add group
-        </button>
+        </button>}
       </div>
       <DragOverlay>
         {active && (
@@ -499,7 +506,8 @@ export function TableView({ tasks, statuses, members, onOpen, onPatch }: ViewPro
               <div className="w-10 shrink-0 border-r border-line/50 py-1.5 text-center font-mono text-2xs text-faint">{index + 1}</div>
               <div className="flex items-center gap-1.5 border-r border-line/50 px-2 py-1.5" style={{ width: 'minmax(240px,1fr)' }}>
                 <StatusDot color={status.color} />
-                <span className="truncate text-[13px]">{task.title}</span>
+                <TaskCompletion task={task} />
+                <span className={cn('truncate text-[13px]', taskIsComplete(task) && 'line-through')}>{task.title}</span>
               </div>
               <div className="border-r border-line/50 px-2 py-1.5" style={{ width: 130 }}>
                 <span className="text-xs" style={{ color: status.color }}>{status.name}</span>

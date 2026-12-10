@@ -6,7 +6,8 @@ import { keys, useCreateTask, useMembers, useTasks, useTree, useWorkspace } from
 import { useUpdateTask } from '../lib/queries';
 import { useApp } from '../store/app';
 import { ViewBar, type Filters, type TaskSort } from '../components/ViewBar';
-import { ViewRenderer } from '../views';
+import { BoardView, ViewRenderer } from '../views';
+import { TaskCompletion, taskIsComplete } from '../components/TaskCompletion';
 import { AvatarStack, Button, EmptyState, Menu, MenuItem, Modal, Spinner } from '../components/ui';
 import { cn, fmtDate, PRIORITY_META } from '../lib/utils';
 import type { Status, ViewType } from '../lib/types';
@@ -41,7 +42,7 @@ export function WorkspacePage({ scope }: { scope: 'list' | 'space' | 'folder' | 
   const [groupBy, setGroupBy] = useState('status');
   const [sort, setSort] = useState<TaskSort>('manual');
   const [search, setSearch] = useState('');
-  const [showClosed, setShowClosed] = useState(false);
+  const [showClosed, setShowClosed] = useState(true);
   const [filters, setFilters] = useState<Filters>({ status: '', assignee: '', priority: '', tag: '' });
   const [savedViews, setSavedViews] = useState<Array<{ id: string; name: string; view_type: ViewType }>>([]);
   const [listName, setListName] = useState('');
@@ -222,9 +223,26 @@ export function WorkspacePage({ scope }: { scope: 'list' | 'space' | 'folder' | 
           <option value="">All statuses</option>{statuses.map((status) => <option key={status.id} value={status.id}>{status.name}</option>)}
         </select>
       </div>
-      {tasksLoading ? <Spinner /> : !filtered.length ? emptyTasks : filtered.map((task) => (
-        <button key={task.id} className="block w-full rounded p-2 text-left text-sm hover:bg-surface" onClick={() => openTask(task.id)}>{task.title}</button>
-      ))}
+      <div className="mb-3 flex gap-2">
+        <Button variant={view !== 'board' ? 'primary' : 'ghost'} onClick={() => setView('list')}>List</Button>
+        <Button variant={view === 'board' ? 'primary' : 'ghost'} onClick={() => setView('board')}>Board</Button>
+      </div>
+      {tasksLoading ? <Spinner /> : !filtered.length ? emptyTasks : view === 'board' ? (
+        <div className="h-[55vh] min-w-0 overflow-hidden">
+          <BoardView restricted tasks={filtered} statuses={statuses} members={members} groupBy="status"
+            onOpen={openTask} onPatch={() => {}} onCreate={() => {}} />
+        </div>
+      ) : [false, true].map(completed => {
+        const group = filtered.filter(task => taskIsComplete(task) === completed);
+        return group.length > 0 && <section className="mb-3" key={String(completed)}>
+          <h2 className="text-xs font-semibold text-muted">{completed ? 'Completed' : 'Active'}</h2>
+          {group.map(task => <div className="flex min-w-0 items-center gap-2 border-b border-line" key={task.id}>
+            <TaskCompletion task={task} />
+            <button className={cn('min-w-0 flex-1 break-words rounded p-2 text-left text-sm hover:bg-surface', completed && 'line-through')}
+              onClick={() => openTask(task.id)}>{task.title}</button>
+          </div>)}
+        </section>;
+      })}
     </section>
   );
 

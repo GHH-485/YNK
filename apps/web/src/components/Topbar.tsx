@@ -38,6 +38,15 @@ export function Topbar() {
   const [timer, setTimer] = useState<{ taskId: number; startedAt: number } | null>(null);
   const [tick, setTick] = useState(0);
 
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    if (location.pathname !== '/' || params.get('notifications') !== '1') return;
+    setNotifOpen(true);
+    params.delete('notifications');
+    params.delete('company');
+    navigate({ pathname: '/', search: params.toString() }, { replace: true });
+  }, [location.pathname, location.search, navigate, setNotifOpen]);
+
   const segments = location.pathname.split('/').filter(Boolean);
   const list = tree?.spaces.flatMap((s) => s.lists).find((l) => l.id === segments[1]);
   const space = tree?.spaces.find((s) => s.id === segments[1]);

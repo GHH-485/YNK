@@ -1,5 +1,5 @@
 import { one, q, tx } from '../db';
-import { logActivity } from './activity';
+import { logActivity, notify } from './activity';
 import { enqueueTrigger } from '../queues';
 import { badRequest, forbidden, richTextToPlain } from './http';
 import { indexEntity } from '../services/ai';
@@ -271,6 +271,22 @@ export async function applyTaskPatch(input: {
 
   const patch = { ...input.patch };
   const staff = !canManageTasks(access.role);
+  if (typeof patch.completed === 'boolean') {
+    const done = ['done', 'closed'].includes(before.status_bucket);
+    if (done !== patch.completed) {
+      const status = await one<{ id: string }>(
+        `SELECT s.id FROM lists l JOIN statuses s ON s.workspace_id=l.workspace_id
+           AND s.scope_id IN (l.id,l.folder_id,l.space_id)
+         WHERE l.id=$1 AND s.bucket::text=ANY($2::text[])
+         ORDER BY CASE s.scope_id WHEN l.id THEN 0 WHEN l.folder_id THEN 1 ELSE 2 END,
+           array_position($2::text[],s.bucket::text),s.position LIMIT 1`,
+        [before.primary_list_id, patch.completed ? ['done','closed'] : ['not_started','active']],
+      );
+      if (!status) throw badRequest('This list needs a matching task status.');
+      patch.status_id = status.id;
+    }
+    delete patch.completed;
+  }
   if (staff && Object.keys(patch).some((field) => !['status_id', 'description', 'description_text'].includes(field))) {
     throw forbidden('Staff can update task status and description');
   }
@@ -302,6 +318,7 @@ export async function applyTaskPatch(input: {
 
   const columns: string[] = [];
   const params: unknown[] = [];
+  let completionChanged: boolean | undefined;
   for (const [key, value] of Object.entries(patch)) {
     if (!TASK_WRITE_FIELDS.has(key)) continue;
     if (key === 'description') {
@@ -320,8 +337,16 @@ export async function applyTaskPatch(input: {
   if (patch.status_id && patch.status_id !== before.status_id) {
     const status = await one<any>('SELECT name, bucket FROM statuses WHERE id=$1', [patch.status_id]);
     if (status) {
-      if (staff && ['done', 'closed'].includes(status.bucket) && before.review_state !== 'approved') {
-        throw forbidden('This task needs approval before it can be completed');
+      const complete = ['done', 'closed'].includes(status.bucket);
+      const wasComplete = ['done', 'closed'].includes(before.status_bucket);
+      if (complete !== wasComplete) completionChanged = complete;
+      if (staff && complete !== wasComplete) {
+        if (!await one('SELECT 1 FROM task_assignees WHERE task_id=$1 AND user_id=$2', [input.taskId, input.actorId])) {
+          throw forbidden('You are not authorized to complete or reopen this task.');
+        }
+        if (complete && (before.status_name?.trim().toLowerCase() === 'in review' || before.review_state === 'changes_requested') && before.review_state !== 'approved') {
+          throw forbidden('You are not authorized to complete this task before approval.');
+        }
       }
       if (status.name.trim().toLowerCase() === 'in review') columns.push('review_state=NULL');
       if (status.bucket === 'done' || status.bucket === 'closed') {
@@ -337,6 +362,12 @@ export async function applyTaskPatch(input: {
   if (columns.length) {
     params.push(input.taskId);
     await q(`UPDATE tasks SET ${columns.join(', ')} WHERE id=$${params.length}`, params);
+  }
+  if (completionChanged !== undefined) {
+    const recipients = await q<{ user_id: string }>('SELECT user_id FROM task_assignees WHERE task_id=$1 AND user_id<>$2', [input.taskId, input.actorId]);
+    await notify({ workspaceId: input.workspaceId, userIds: recipients.map(({user_id}) => user_id),
+      kind: 'status_change', title: `${completionChanged ? 'Completed' : 'Reopened'}: ${before.title}`,
+      entityType: 'task', entityId: input.taskId, actorId: input.actorId });
   }
 
   if (Array.isArray(patch.assignees)) {

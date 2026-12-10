@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { Link, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { Shell } from './components/Shell';
 import { HomePage } from './pages/HomePage';
 import { WorkspacePage } from './pages/WorkspacePage';
@@ -17,6 +17,7 @@ import { LoginPage } from './pages/LoginPage';
 import { CompaniesPage } from './pages/CompaniesPage';
 import { PlatformCompaniesPage } from './pages/PlatformCompaniesPage';
 import { Button, Spinner } from './components/ui';
+import { PushNotifications } from './components/PushNotifications';
 import { api, initApi, isDemo } from './lib/api';
 
 function Splash({ message }: { message: string }) {
@@ -69,6 +70,13 @@ export default function App() {
       <Route path="/companies" element={needsLogin ? <Navigate to="/login" replace /> : isDemo() ? <Navigate to="/" replace /> : <CompaniesPage />} />
       <Route path="/platform" element={needsLogin ? <Navigate to="/login" replace /> : <PlatformCompaniesPage />} />
       <Route path="/superadmin" element={needsLogin || isDemo() ? <LoginPage superadmin /> : <PlatformCompaniesPage superadmin />} />
+      {!needsLogin && needsCompany && <Route path="/settings" element={
+        <main className="mx-auto max-w-lg space-y-4 p-4">
+          <Link className="text-sm text-brand" to="/companies">Companies</Link>
+          <h1 className="text-xl font-semibold">Notification settings</h1>
+          <PushNotifications />
+        </main>
+      } />}
       <Route
         element={
           needsLogin && !isDemo()

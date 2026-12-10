@@ -1,4 +1,5 @@
 import { TaskRelationships } from './TaskRelationships';
+import { TaskCompletion, taskIsComplete } from './TaskCompletion';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity, AlarmClock, ArrowUpRight, CalendarDays, CheckSquare, ChevronRight,
@@ -243,10 +244,11 @@ export function TaskModal() {
                   readOnly={!canManage}
                   onBlur={() => canManage && draftTitle.trim() && draftTitle !== task.title && patch({ title: draftTitle.trim() })}
                   rows={1}
-                  className="w-full resize-none bg-transparent text-xl font-semibold leading-snug tracking-tight outline-none placeholder:text-faint"
+                  className={cn('w-full resize-none bg-transparent text-xl font-semibold leading-snug tracking-tight outline-none placeholder:text-faint', taskIsComplete(task) && 'line-through')}
                   placeholder="Task title"
                 />
                 <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-muted">
+                  <TaskCompletion task={task} />
                   <StatusPicker value={task.status_id} statuses={statuses.filter((status) => canManage || task.review_state === 'approved' || status.id === task.status_id || !['done', 'closed'].includes(status.bucket))} onChange={(id) => patch({ status_id: id })} />
                   {canManage && <div className="flex items-center gap-1"><Flag size={12} /><PriorityPicker value={task.priority} onChange={(p) => patch({ priority: p })} /></div>}
                   {canManage && <div className="flex items-center gap-1"><CalendarDays size={12} /><DateField value={task.due_date} onChange={(iso) => patch({ due_date: iso })} label="Due date" /></div>}

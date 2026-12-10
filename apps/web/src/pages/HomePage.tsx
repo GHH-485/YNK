@@ -17,6 +17,7 @@ import { isStaff, managesTasks } from '../lib/access';
 import { Avatar, Badge, Button, EmptyState, Stat, StatusDot, Tabs } from '../components/ui';
 import { cn, fmtDate, fmtDuration, fmtMinutes, isOverdue, PRIORITY_META, relTime } from '../lib/utils';
 import type { Task } from '../lib/types';
+import { TaskCompletion, taskIsComplete } from '../components/TaskCompletion';
 
 function SortableLineUpItem({ task }: { task: Task }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: task.id });
@@ -31,7 +32,8 @@ function SortableLineUpItem({ task }: { task: Task }) {
         <GripVertical size={13} />
       </button>
       <StatusDot color={task.status_color} />
-      <button onClick={() => openTask(task.id)} className="min-w-0 flex-1 truncate text-left text-xs hover:underline">
+      <TaskCompletion task={task} />
+      <button onClick={() => openTask(task.id)} className={cn('min-w-0 flex-1 truncate text-left text-xs hover:underline', taskIsComplete(task) && 'line-through')}>
         {task.title}
       </button>
       <span className={cn('text-2xs', isOverdue(task) ? 'text-danger' : 'text-faint')}>{task.due_date ? fmtDate(task.due_date) : ''}</span>
@@ -49,7 +51,7 @@ export function HomePage() {
   const profileName = me?.name?.trim();
   const greetingName = profileName && profileName.toLowerCase() !== 'workspace owner'
     ? profileName : me?.email?.split('@')[0] || 'there';
-  const { data: tasks = [] } = useTasks({ everything: true, includeSubtasks: false, showClosed: false });
+  const { data: tasks = [] } = useTasks({ everything: true, includeSubtasks: false, showClosed: true });
   const openTask = useApp((s) => s.openTask);
   const [tab, setTab] = useState('today');
   const [lineup, setLineup] = useState<number[] | null>(null);
@@ -59,13 +61,14 @@ export function HomePage() {
   );
 
   const mine = useMemo(
-    () => tasks.filter((t) => t.assignees.some((a) => a.user_id === me?.id)),
+    () => tasks.filter((t) => !taskIsComplete(t) && t.assignees.some((a) => a.user_id === me?.id)),
     [tasks, me?.id],
   );
   const today = mine.filter((t) => t.due_date && new Date(t.due_date).toDateString() === new Date().toDateString());
   const upcoming = mine.filter((t) => t.due_date && new Date(t.due_date) > new Date() && new Date(t.due_date) < new Date(Date.now() + 7 * 864e5));
   const overdue = mine.filter(isOverdue);
-  const shown = tab === 'today' ? today : tab === 'upcoming' ? upcoming : mine;
+  const completed = tasks.filter(t => taskIsComplete(t) && t.assignees.some(a => a.user_id === me?.id));
+  const shown = tab === 'completed' ? completed : tab === 'today' ? today : tab === 'upcoming' ? upcoming : mine;
   const { data: assignedComments = [], isError: commentsFailed } = useQuery({
     queryKey: ['assigned-comments', workspace?.id], queryFn: getAssignedComments, enabled: !!workspace,
   });
@@ -138,18 +141,21 @@ export function HomePage() {
                 { id: 'today', label: 'Today', count: today.length },
                 { id: 'upcoming', label: 'Next 7 days', count: upcoming.length },
                 { id: 'all', label: 'All mine', count: mine.length },
+                { id: 'completed', label: 'Completed', count: completed.length },
               ]}
             />
             <div>
               {shown.slice(0, 8).map((task) => (
-                <button
+                <div className="flex min-w-0 items-center border-b border-line/50 px-2 last:border-0" key={task.id}>
+                  <TaskCompletion task={task} />
+                  <button
                   key={task.id}
                   onClick={() => openTask(task.id)}
-                  className="group flex w-full items-center gap-2.5 border-b border-line/50 px-3 py-2.5 text-left last:border-0 hover:bg-elevated/60"
+                  className="group flex min-w-0 flex-1 items-center gap-2 px-2 py-2.5 text-left hover:bg-elevated/60"
                 >
                   <StatusDot color={task.status_color} />
                   <div className="min-w-0 flex-1">
-                    <p className="truncate text-[13px] font-medium">{task.title}</p>
+                    <p className={cn('truncate text-[13px] font-medium', taskIsComplete(task) && 'line-through')}>{task.title}</p>
                     <p className="mt-0.5 flex items-center gap-1.5 text-2xs text-faint">
                       <span>{task.list_name}</span>
                       {task.sprint_points ? <span>· {task.sprint_points} pts</span> : null}
@@ -160,7 +166,8 @@ export function HomePage() {
                   <span className={cn('w-[52px] text-right text-2xs', isOverdue(task) ? 'font-medium text-danger' : 'text-faint')}>
                     {task.due_date ? fmtDate(task.due_date) : '—'}
                   </span>
-                </button>
+                  </button>
+                </div>
               ))}
               {!shown.length && (
                 <EmptyState icon={Zap} title="Nothing due here" description="You are clear. Pick something from the LineUp or add a task." className="py-10" />

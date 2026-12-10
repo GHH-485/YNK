@@ -51,7 +51,7 @@ export function Shell() {
         <main className="min-h-0 flex-1 overflow-hidden">
           {isPending || (location.pathname === '/admin' && accountPending) ? <p className="p-4 text-sm text-muted">Loading access…</p> :
             companyPageAllowed(location.pathname, workspace?.role, me?.isServerAdmin, workspace?.features, workspace?.roleKey) ? <Outlet /> :
-              <div className="space-y-2 p-4 text-sm"><p role="status">Your role does not have access to this page. Contact your workspace administrator if you need access.</p>
+              <div className="space-y-2 p-4 text-sm"><p role="status">You are not authorized to access this page. Contact your workspace administrator if you need access.</p>
                 <Link to="/" className="inline-flex min-h-11 items-center text-brand">Back to Home</Link>
               </div>}
         </main>

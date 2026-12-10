@@ -154,6 +154,7 @@ export default async function taskRoutes(app: FastifyInstance) {
         description: z.record(z.any()).optional(),
         descriptionText: z.string().optional(),
         statusId: z.string().uuid().optional(),
+        completed: z.boolean().optional(),
         priority: z.enum(['urgent', 'high', 'normal', 'low', 'none']).optional(),
         taskType: z.enum(['task', 'milestone', 'bug', 'feature', 'client', 'initiative']).optional(),
         startDate: z.string().nullable().optional(),
@@ -187,6 +188,7 @@ export default async function taskRoutes(app: FastifyInstance) {
       if ((body as any)[key] !== undefined) patch[column] = (body as any)[key];
     }
     if (body.listId) patch.list_id = body.listId;
+    if (body.completed !== undefined) patch.completed = body.completed;
     if (body.assignees) patch.assignees = body.assignees;
     if (body.tags) patch.tags = body.tags;
     if (body.customFields) patch.custom_fields = body.customFields;

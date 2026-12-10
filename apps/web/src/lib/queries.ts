@@ -73,13 +73,23 @@ export const useUpdateTask = () => {
     onMutate: async ({ id, patch }) => {
       await qc.cancelQueries({ queryKey: keys.task(id) });
       const previous = qc.getQueryData<Task>(keys.task(id));
-      if (previous) qc.setQueryData(keys.task(id), { ...previous, ...patch });
-      return { previous };
+      const lists = typeof patch.completed === 'boolean' ? qc.getQueriesData<Task[]>({ queryKey: ['tasks'] }) : [];
+      if (lists.length) await qc.cancelQueries({ queryKey: ['tasks'] });
+      const optimistic = typeof patch.completed === 'boolean'
+        ? { completed_at: patch.completed ? new Date().toISOString() : null, status_bucket: patch.completed ? 'done' : 'not_started' } : patch;
+      if (previous) qc.setQueryData(keys.task(id), { ...previous, ...optimistic });
+      for (const [key] of lists) qc.setQueryData<Task[]>(key, rows => rows?.map(task => task.id === id ? { ...task, ...optimistic } : task));
+      return { previous, lists };
     },
     onError: (_err, vars, ctx) => {
       if (ctx?.previous) qc.setQueryData(keys.task(vars.id), ctx.previous);
+      for (const [key, rows] of ctx?.lists ?? []) {
+        const previous = rows?.find(task => task.id === vars.id);
+        if (previous) qc.setQueryData<Task[]>(key, current => current?.map(task => task.id === vars.id ? previous : task));
+      }
     },
-    onSettled: () => {
+    onSettled: (_, __, { id }) => {
+      qc.invalidateQueries({ queryKey: keys.task(id) });
       qc.invalidateQueries({ queryKey: ['tasks'] });
       qc.invalidateQueries({ queryKey: ['dashboard'] });
       qc.invalidateQueries({ queryKey: ['workload'] });

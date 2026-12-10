@@ -12,6 +12,40 @@ self.addEventListener('activate', (event) => {
   })());
 });
 
+self.addEventListener('push', (event) => {
+  let payload;
+  try { payload = event.data?.json(); } catch { /* display the default for invalid payloads */ }
+  event.waitUntil(self.registration.showNotification('YNK', {
+    body: typeof payload?.body === 'string' ? payload.body : 'You have a new YNK notification.',
+    icon: '/ynk-192.png',
+    data: { url: payload?.url },
+  }));
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const path = event.notification.data?.url;
+  let target = new URL('/', self.location.origin);
+  if (typeof path === 'string') {
+    try {
+      const url = new URL(path, self.location.origin);
+      if (url.origin === self.location.origin && (url.pathname === '/' || url.pathname === '/settings')) target = url;
+    } catch { /* open Home if the URL is invalid */ }
+  }
+  event.waitUntil((async () => {
+    const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    const existing = windows.find((client) => client.url === target.href)
+      ?? windows.find((client) => new URL(client.url).origin === target.origin);
+    if (existing) {
+      try {
+        const client = existing.url === target.href ? existing : await existing.navigate(target.href);
+        if (client) return await client.focus();
+      } catch { /* the existing window may have closed */ }
+    }
+    return self.clients.openWindow(target.href);
+  })());
+});
+
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   const url = new URL(request.url);

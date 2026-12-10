@@ -27,7 +27,7 @@ export function PlatformCompaniesPage({ superadmin = false }: { superadmin?: boo
         {superadmin && <Button onClick={async () => { await api.logout(); window.location.replace('/superadmin'); }}>Sign out</Button>}
       </nav>
       <h1 className="text-xl font-semibold">{superadmin ? 'Platform Super Admin' : 'Developer console'}</h1>
-      {isPending ? <p>Loading account…</p> : !enabled ? <p>Developer access required.</p> : <>
+      {isPending ? <p>Loading account…</p> : !enabled ? <p role="alert">You are not authorized to access the developer console.</p> : <>
         {overview.isError && <p role="alert">Could not load platform health.</p>}
         {overview.data && <section className="grid grid-cols-1 gap-3 sm:grid-cols-3" aria-label="Platform totals">
           {Object.entries({ Companies: overview.data.database.workspaces, Users: overview.data.database.users, Tasks: overview.data.database.tasks }).map(([label, count]) =>

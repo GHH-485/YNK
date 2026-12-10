@@ -117,6 +117,14 @@ Then index the workspace: **Settings → AI & models → Reindex**.
 
 PowerShell equivalents: `backup.ps1` and `restore.ps1`. Scheduled backups can also be started from **Admin → Run backup** (recorded in `backup_jobs`). Copy `./backups` off the machine for real disaster recovery.
 
+## Optional Web Push notifications
+
+Run `node scripts/generate-vapid.mjs mailto:admin@example.com`, using a real operator email or HTTPS contact URL. Copy all three lines into the deployment's private `.env` file. Keep the private key on the server and keep the same key pair across deploys. If you rotate it, users must disable and re-enable Web Push on their devices.
+
+Apply the new environment to the API with `docker compose up -d --no-deps --no-build ynk-api` after the API image with Web Push support has been published. A plain container restart does not read changes to `.env`. When running the API outside Docker, restart the API process after updating its environment.
+
+Open **Settings → Notifications** over HTTPS or localhost, choose **Enable web push**, then use **Send test notification**. On iPhone and iPad, first add YNK to the Home Screen and open it from there. Each browser and device has its own subscription. Workspace pushes contain a generic message so task and chat content stays inside YNK.
+
 ## Development (without Docker)
 
 The web app can run on its own and falls back to a rich in-browser demo dataset when `/api/health` is unreachable — every view, modal and interaction works, changes live in memory.

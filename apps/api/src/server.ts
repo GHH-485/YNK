@@ -20,6 +20,8 @@ import { closeQueues } from './queues';
 import { pool } from './db';
 
 import authRoutes from './routes/auth';
+import pushRoutes from './routes/push';
+import dailyTaskRoutes from './routes/dailyTasks';
 import hierarchyRoutes from './routes/hierarchy';
 import taskRoutes from './routes/tasks';
 import fieldRoutes from './routes/fields';
@@ -174,6 +176,8 @@ async function main() {
   await app.register(fileRoutes, { prefix: '/api' });
   await app.register(apiRoutes, { prefix: '/api' });
   await app.register(adminRoutes, { prefix: '/api' });
+  await app.register(pushRoutes, { prefix: '/api' });
+  await app.register(dailyTaskRoutes, { prefix: '/api' });
 
   await app.listen({ port: env.PORT, host: '0.0.0.0' });
   attachSocket(app.server);

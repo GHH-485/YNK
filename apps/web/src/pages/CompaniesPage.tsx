@@ -41,6 +41,7 @@ export function CompaniesPage() {
             <Button onClick={async () => { await api.logout(); window.location.assign('/login'); }}>Sign out</Button>
           </div>
         </header>
+        <Link className="inline-block text-sm text-brand" to="/settings?tab=notifications">Notification settings</Link>
         {pwa.showAppleTip && <p className="text-xs text-muted">To install YNK, tap Share, then Add to Home Screen.</p>}
         {(error || listError || inviteError) && <p role="alert" className="text-sm text-danger">{error || 'Could not load all companies.'}</p>}
         {active.length > 0 && <section className="card space-y-2 p-4">

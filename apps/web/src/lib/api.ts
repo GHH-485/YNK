@@ -55,6 +55,16 @@ export const addTaskRelationship = (id: number, relatedTaskId: number, type: str
   request(`/tasks/${id}/dependencies`, { method: 'POST', body: JSON.stringify({ relatedTaskId, type }) });
 export const removeTaskRelationship = (id: string) => request(`/dependencies/${id}`, { method: 'DELETE' });
 
+export const webPush = {
+  key: () => request<{ publicKey: string | null }>('/push/key'),
+  status: (endpoint: string) => request<{ subscribed: boolean }>('/push/status', { method: 'POST', body: JSON.stringify({ endpoint }) }),
+  save: (subscription: PushSubscription) => request('/push/subscription', { method: 'PUT', body: JSON.stringify(subscription.toJSON()) }),
+  remove: (endpoint: string) => request('/push/subscription', { method: 'DELETE', body: JSON.stringify({ endpoint }) }),
+  test: (endpoint: string) => request<{ result: 'sent' | 'expired' | 'failed' | 'missing' | 'disabled' }>(
+    '/push/test', { method: 'POST', body: JSON.stringify({ endpoint }) },
+  ),
+};
+
 export async function exportTasksCsv(listId?: string) {
   await downloadCsv(`/export/csv?${qs({ workspaceId, listId, download: '1' })}`, 'ynk-export.csv');
 }
@@ -82,6 +92,18 @@ export const taskRecurrence = {
 };
 
 export const deleteAutomation = (id: string) => request(`/automations/${id}`, { method: 'DELETE' });
+
+export type DailyTaskConfig = { listId: string; title: string; description: string; assigneeId?: string; targetRole?: string; runTime: string; dueTime: string; timezone: string };
+export type DailyTaskRule = { id: string; list_id: string; title: string; description: string; assignee_id: string | null; target_role: string | null; run_time: string; due_time: string; timezone: string; active: boolean; last_day: string | null };
+export const dailyTasks = {
+  list: () => request<DailyTaskRule[]>(`/daily-task-rules?workspaceId=${workspaceId}`),
+  roles: () => request<{ id: string; name: string }[]>(`/daily-task-rules/roles?workspaceId=${workspaceId}`),
+  save: (config: DailyTaskConfig, id?: string) => request(id ? `/daily-task-rules/${id}` : '/daily-task-rules', {
+    method: id ? 'PATCH' : 'POST', body: JSON.stringify(id ? { workspaceId, config: { workspaceId, ...config } } : { workspaceId, ...config }),
+  }),
+  setActive: (id: string, active: boolean) => request(`/daily-task-rules/${id}`, { method: 'PATCH', body: JSON.stringify({ workspaceId, active }) }),
+  remove: (id: string) => request(`/daily-task-rules/${id}?workspaceId=${workspaceId}`, { method: 'DELETE' }),
+};
 
 export type CompanyRole = { id: string; name: string; builtin_key: string | null; permissions: { features?: FeatureFlags } };
 export const companyRoles = {
@@ -368,7 +390,7 @@ async function request<T>(path: string, options: RequestInit = {}, retry = true,
     const text = await res.text();
     let message = text;
     try { message = JSON.parse(text).message ?? text; } catch { /* plain text */ }
-    if (res.status === 403 && !publicAuth) throw new Error(`You don’t have permission to do this. ${message || 'Contact your workspace administrator for access.'}`);
+    if (res.status === 403 && !publicAuth) throw new Error(`You are not authorized. ${message || 'Contact your workspace administrator for access.'}`);
     throw new Error(message || `Request failed (${res.status})`);
   }
   if (res.status === 204) return undefined as T;
@@ -487,7 +509,11 @@ const realApi: YnkApi = {
     if (!getToken()) return { demo: false };
     try {
       const me = await request<any>('/auth/me');
-      const selected = me.workspaces?.find((company: Company) => company.id === workspaceId) ?? me.workspaces?.[0];
+      const params = new URLSearchParams(window.location.search);
+      const notifiedCompany = window.location.pathname === '/' && params.get('notifications') === '1'
+        ? params.get('company') : null;
+      const selected = me.workspaces?.find((company: Company) => company.id === notifiedCompany)
+        ?? me.workspaces?.find((company: Company) => company.id === workspaceId) ?? me.workspaces?.[0];
       selectCompany(selected?.id ?? '');
       return { demo: false, user: me.user, workspace: selected };
     } catch {
@@ -501,6 +527,14 @@ const realApi: YnkApi = {
     return res;
   },
   logout: async () => {
+    if ('serviceWorker' in navigator) {
+      const subscription = await navigator.serviceWorker.getRegistration()
+        .then((registration) => registration?.pushManager?.getSubscription()).catch(() => null);
+      if (subscription) {
+        await webPush.remove(subscription.endpoint).catch(() => undefined);
+        await subscription.unsubscribe().catch(() => undefined);
+      }
+    }
     await request('/auth/logout', { method: 'POST' }).catch(() => undefined);
     setToken(null);
     selectCompany('');
